@@ -1,0 +1,68 @@
+name: Publish release
+
+# 发布流程：打 tag 即发布。
+# 成品 HTML 由仓库源码在 CI 里构建（tools/build.mjs 无随机性、无时间戳，
+# 产物与本地构建逐字节一致），因此仓库里不需要存 12.7MB 的打包文件。
+#
+# 源码快照已丢失的旧版本（如 1203），成品无法重建，改从 release-assets
+# 分支取归档文件；该分支在发布完成后可以删除，已上传的 Release 附件不受影响。
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Fetch archived assets branch (optional)
+        run: |
+          set -euo pipefail
+          git fetch --depth=1 origin release-assets:release-assets || echo "no release-assets branch, will build from source"
+
+      - name: Prepare release asset
+        id: asset
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          base="${tag#v}"
+          out="dist/三体模拟_${base}.html"
+          mkdir -p dist
+          if git cat-file -e "release-assets:asset/${base}.html" 2>/dev/null; then
+            echo "using archived asset for ${base}"
+            git show "release-assets:asset/${base}.html" > "$out"
+          else
+            echo "building from source for ${base}"
+            node tools/build.mjs
+            cp ../三体模拟.html "$out"
+          fi
+          echo "file=$out" >> "$GITHUB_OUTPUT"
+          ls -l dist
+          sha256sum "$out"
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          notes=".github/release-notes/${tag}.md"
+          if [ -f "$notes" ]; then
+            gh release create "$tag" "${{ steps.asset.outputs.file }}" --title "$tag" --verify-tag --notes-file "$notes"
+          else
+            gh release create "$tag" "${{ steps.asset.outputs.file }}" --title "$tag" --verify-tag --notes "自动构建发布：${tag}"
+          fi
