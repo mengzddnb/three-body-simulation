@@ -6,6 +6,9 @@ name: Publish release
 #
 # 源码快照已丢失的旧版本（如 1203），成品无法重建，改从 release-assets
 # 分支取归档文件；该分支在发布完成后可以删除，已上传的 Release 附件不受影响。
+#
+# 每次运行结束都会把结果推到 ci/release-<版本> 分支（ok / failed），
+# 这样发布是否成功可以直接用 git ls-remote 核对，不需要网页和 token。
 
 on:
   push:
@@ -14,6 +17,10 @@ on:
 
 permissions:
   contents: write
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
 
 jobs:
   publish:
@@ -51,18 +58,43 @@ jobs:
             cp ../三体模拟.html "$out"
           fi
           echo "file=$out" >> "$GITHUB_OUTPUT"
+          echo "sha256=$(sha256sum "$out" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           ls -l dist
-          sha256sum "$out"
 
-      - name: Create GitHub release
+      - name: Create or update release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           tag="${GITHUB_REF_NAME}"
+          asset="${{ steps.asset.outputs.file }}"
           notes=".github/release-notes/${tag}.md"
-          if [ -f "$notes" ]; then
-            gh release create "$tag" "${{ steps.asset.outputs.file }}" --title "$tag" --verify-tag --notes-file "$notes"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "release exists, uploading asset with clobber"
+            gh release upload "$tag" "$asset" --clobber
+          elif [ -f "$notes" ]; then
+            gh release create "$tag" "$asset" --title "$tag" --verify-tag --notes-file "$notes"
           else
-            gh release create "$tag" "${{ steps.asset.outputs.file }}" --title "$tag" --verify-tag --notes "自动构建发布：${tag}"
+            gh release create "$tag" "$asset" --title "$tag" --verify-tag --notes "自动构建发布：${tag}"
           fi
+
+      - name: Report result to branch
+        if: always()
+        env:
+          SHA256: ${{ steps.asset.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          base="${tag#v}"
+          status="ok"
+          if [ "${{ job.status }}" != "success" ]; then status="failed"; fi
+          mkdir -p ci-report
+          printf '{"tag":"%s","status":"%s","sha256":"%s","run":"%s","time":"%s"}\n' \
+            "$tag" "$status" "${SHA256:-}" "$GITHUB_RUN_ID" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            > "ci-report/${tag}.json"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout -B "ci/release-${base}" HEAD
+          git add -A ci-report
+          git commit -m "ci: ${tag} ${status}" || true
+          git push --force origin "ci/release-${base}"
