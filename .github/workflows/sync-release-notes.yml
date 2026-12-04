@@ -54,8 +54,10 @@ jobs:
           } > sync-report.txt
           cat sync-report.txt
 
+      # 报告只是核对通道，推送失败不应该把同步说成失败
       - name: Report to ci branch
         if: always()
+        continue-on-error: true
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -70,6 +72,7 @@ jobs:
           git add -f sync-report.txt
           git commit -m "ci: release notes sync report"
           for i in 1 2 3 4 5; do
-            if git push origin HEAD:ci/notes-sync; then break; fi
+            if git push origin HEAD:ci/notes-sync; then echo "report pushed"; exit 0; fi
             sleep 6
           done
+          echo "::warning::could not push ci/notes-sync after 5 attempts"
