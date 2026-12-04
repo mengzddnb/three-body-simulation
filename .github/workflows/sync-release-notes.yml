@@ -61,18 +61,15 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          if git ls-remote --exit-code --heads origin ci/notes-sync >/dev/null 2>&1; then
-            git fetch --depth=1 origin ci/notes-sync
-            git checkout -B ci/notes-sync FETCH_HEAD
-          else
-            git checkout --orphan ci/notes-sync
-            # 新分支只放报告文件，别把整棵树带进去
-            git rm -r -f --cached . >/dev/null 2>&1 || true
-          fi
+          # 每次都在孤儿分支上造一个只含报告的提交，再强制覆盖 ci/notes-sync：
+          # 不去 fetch 老分支，避免半截历史/权限之类的坑。
+          git checkout --orphan ci-report
+          git rm -r -f --cached . >/dev/null 2>&1 || true
           git add -f sync-report.txt
           git commit -m "ci: release notes sync report"
           for i in 1 2 3 4 5; do
-            if git push origin HEAD:ci/notes-sync; then echo "report pushed"; exit 0; fi
+            echo "report push attempt $i"
+            if git push --force origin HEAD:ci/notes-sync; then echo "report pushed"; exit 0; fi
             sleep 6
           done
           echo "::warning::could not push ci/notes-sync after 5 attempts"
