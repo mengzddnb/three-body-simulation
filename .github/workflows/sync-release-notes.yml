@@ -1,0 +1,73 @@
+name: Sync release notes
+
+# 没有 PAT 也能改 Release 说明：改 .github/release-notes/*.md 推到 main，
+# 这里用仓库自带的 GITHUB_TOKEN 把新正文写进已存在的 Release。
+# 结果写到 ci/notes-sync 分支的 sync-report.txt，作为无网页的核对通道。
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - '.github/release-notes/**.md'
+      - '.github/workflows/sync-release-notes.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-release-notes
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Apply notes to existing releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -u
+          status=ok
+          applied=""
+          for f in .github/release-notes/*.md; do
+            tag="$(basename "$f" .md)"
+            if gh release view "$tag" >/dev/null 2>&1; then
+              if gh release edit "$tag" --notes-file "$f"; then
+                applied="$applied $tag=ok"
+              else
+                applied="$applied $tag=failed"
+                status=failed
+              fi
+            else
+              applied="$applied $tag=missing"
+            fi
+          done
+          {
+            echo "job: sync-release-notes"
+            echo "run: ${{ github.run_id }}"
+            echo "commit: ${{ github.sha }}"
+            echo "status: $status"
+            echo "applied:$applied"
+          } > sync-report.txt
+          cat sync-report.txt
+
+      - name: Report to ci branch
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git ls-remote --exit-code --heads origin ci/notes-sync >/dev/null 2>&1; then
+            git fetch --depth=1 origin ci/notes-sync
+            git checkout -B ci/notes-sync FETCH_HEAD
+          else
+            git checkout --orphan ci/notes-sync
+          fi
+          git add -f sync-report.txt
+          git commit -m "ci: release notes sync report"
+          for i in 1 2 3 4 5; do
+            if git push origin HEAD:ci/notes-sync; then break; fi
+            sleep 6
+          done

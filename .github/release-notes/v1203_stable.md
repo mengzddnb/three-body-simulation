@@ -1,10 +1,18 @@
 1203 版本的成品快照，浏览器离线单文件版，双击即开。
 
-## ⚠️ 关于源码
+## 源码
 
-这一版的源码快照已经丢失：当时的源码目录里 `index.html` 引用了 `styles.css` 和 `epochs.js`，但这两个文件并不在目录中，也没有 `assets/` 和 `tools/`，因此源码无法完整重建，本 Release 只提供可运行的成品文件。
+1203 的源码现在放在分支 `1203-stable` 里：https://github.com/mengzddnb/three-body-simulation/tree/1203-stable
 
-仓库主分支上的源码对应 1204-beta 版本。如果你需要 1203 的源码，只能依赖早期的本地备份。
+当时的源码目录缺了 `styles.css`、`epochs.js`、`assets/`、`tools/`，而留下的 `physics.js` / `app.js` 也和打进成品的版本对不上（直接用 1204 的同名文件补，重建出来是 12,742,380 字节，和成品不一致）。所以这份快照是从成品 HTML 的内联代码反向还原出来的，并且验证过能逐字节重建本附件：
+
+```
+git clone --branch 1203-stable git@github.com:mengzddnb/three-body-simulation.git
+cd three-body-simulation
+node tools/build.mjs     # 生成 ../三体模拟.html
+```
+
+主分支 `main` 上的源码对应 1204-beta 版本。
 
 ## 校验
 
