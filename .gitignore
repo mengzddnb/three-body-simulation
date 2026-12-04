@@ -21,5 +21,5 @@ desktop.ini
 *.tmp
 .cache/
 
-# ---- 注意 ----
-# 打包产物 三体模拟.html 是仓库要发布的成品，不要忽略。
+# ---- 打包成品（通过 GitHub Release 分发，不入库）----
+/三体模拟*.html
