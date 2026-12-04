@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="离线运行的三体实时引力模拟。保留 Yos 源码参数，支持 Yoshida 四阶积分精度调整。">
+  <title>三体 · 实时演算</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Crect width='48' height='48' rx='12' fill='%23080d12'/%3E%3Ccircle cx='24' cy='24' r='15' fill='none' stroke='%2376dfc6' stroke-width='2'/%3E%3Ccircle cx='24' cy='9' r='4' fill='%2376dfc6'/%3E%3Ccircle cx='11' cy='32' r='4' fill='%23dcb69b'/%3E%3Ccircle cx='37' cy='32' r='4' fill='%23dcb69b'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="styles.css">
+  <script defer src="physics.js"></script>
+  <script defer src="epochs.js"></script>
+  <script defer src="renderer.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body class="booting">
+  <video id="background-music" src="assets/background-music.mp3" preload="auto" autoplay loop playsinline hidden aria-hidden="true"></video>
+  <svg class="icon-definitions" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="m8 5 11 7-11 7Z"/></symbol>
+    <symbol id="i-reset" viewBox="0 0 24 24"><path d="M3 10a9 9 0 1 1 2 8M3 4v6h6"/></symbol>
+    <symbol id="i-expand" viewBox="0 0 24 24"><path d="M8 3H3v5M16 3h5v5M3 16v5h5M21 16v5h-5"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16M9 3v6M16 9v6M8 15v6"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m8 5 7 7-7 7"/></symbol>
+    <symbol id="i-fit" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 10v7M12 7v.1"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  </svg>
+  <section id="startup-screen" class="startup-screen" aria-label="启动三体观测" aria-modal="true" role="dialog">
+    <div class="startup-console">
+      <div class="startup-logo"><span>/Vector</span><strong>&lt;Body,3&gt;</strong><small>THREE-BODY OBSERVATION SYSTEM</small></div>
+      <form id="startup-form" autocomplete="off">
+        <button id="start-simulation" class="startup-power" type="submit" title="启动演算" aria-label="启动三体演算"><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M24 5v20M13 11a17 17 0 1 0 22 0"/></svg><span>启动演算</span></button>
+        <div class="startup-fields">
+          <label for="observer-name"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="7" r="4"/><path d="M4 21v-3a8 8 0 0 1 16 0v3M12 13v8"/></svg><span>Account</span><input id="observer-name" value="哥白尼" maxlength="24" aria-label="观察者名称" spellcheck="false"></label>
+          <label for="visual-password"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V6a4 4 0 0 1 8 0v4M12 14v3"/></svg><span>Password</span><input id="visual-password" type="password" value="threebody" readonly tabindex="-1" aria-label="密码为视觉占位，无需真实密码"></label>
+        </div>
+        <div class="startup-system"><p><b>UCP :</b><span id="startup-ucp">// YOSHIDA / 16</span></p><p><b>ETP :</b><span id="startup-etp">// LOCAL SYSTEM</span></p></div>
+        <p class="startup-note">本地观测 · 无需真实密码<br>点击电源启动，按 H 显示控制台</p>
+      </form>
+    </div>
+  </section>
+
+  <section id="epoch-hud" class="epoch-hud" hidden aria-label="时间与纪元状态">
+    <div id="clock-face" class="clock-face"><time id="wall-clock">00:00</time><div id="wall-weekday">Sunday</div><time id="wall-date">2026-01-01</time></div>
+    <div id="epoch-readout" class="epoch-readout" aria-live="polite">
+      <p id="civilization-status">第 1 号文明正在运行</p>
+      <p><span id="era-label" class="era-label">纪元观测中</span><span class="era-divider"> · </span><span id="civilization-age">文明已存活 0 年</span></p>
+      <p id="era-reason">正在建立日照观测窗口</p>
+      <p id="epoch-last-event" class="epoch-last-event">第 0 年，第一号文明启动</p>
+    </div>
+  </section>
+
+  <canvas id="universe" tabindex="0" aria-label="三维天体模拟。拖动旋转；按住天体可拖动并抛出；鼠标划过天体显示相对坐标与名称。空格暂停，R 重置，H 隐藏界面，Esc 取消选择，Delete 删除选中天体。"></canvas>
+  <noscript><div class="no-script">需要开启 JavaScript 才能运行模拟。</div></noscript>
+
+  <div class="interface" id="interface">
+    <header class="masthead">
+      <div class="brand-mark" aria-hidden="true"><span></span><i></i><b></b></div>
+      <div><div class="eyebrow">THREE-BODY / LIVE SIMULATION</div><h1>三体<span> · </span>实时演算</h1><p>三恒星 · 一行星<span class="help"><button class="help-dot" type="button" aria-label="查看默认场景说明" aria-expanded="false">?</button><span class="help-copy" hidden>默认三个恒星，一个行星；恒星与受约束行星都可添加、拖动与抛出。</span></span></p></div>
+    </header>
+    <nav class="toolbar" aria-label="模拟操作">
+      <button id="return-startup" class="icon-button" title="返回启动界面" aria-label="返回启动界面"><svg class="icon"><use href="#i-reset"/></svg></button>
+      <button id="pause" class="action-button" title="暂停 / 继续（Space）"><svg class="icon"><use href="#i-pause"/></svg><span id="pause-label">暂停</span></button>
+      <button id="reset" class="action-button" title="按当前起始位置模式重新演算（R）"><svg class="icon"><use href="#i-reset"/></svg><span>重新演算</span></button>
+      <span class="toolbar-divider"></span>
+      <button id="fit-view" class="icon-button" title="让所有天体进入视野（C）" aria-label="适应视野"><svg class="icon"><use href="#i-fit"/></svg></button>
+      <button id="fullscreen" class="icon-button" title="全屏（F）" aria-label="切换全屏"><svg class="icon"><use href="#i-expand"/></svg></button>
+      <button id="hide-ui" class="icon-button" title="壁纸模式，隐藏所有界面（H）" aria-label="进入壁纸模式"><svg class="icon"><use href="#i-eye"/></svg></button>
+      <button id="toggle-panel" class="icon-button selected" title="显示 / 隐藏控制台（P）" aria-label="显示或隐藏控制台" aria-expanded="true"><svg class="icon"><use href="#i-settings"/></svg></button>
+    </nav>
+
+    <div class="live-chip"><span id="live-indicator" class="live-dot"></span><span id="live-label">实时演算中</span><span class="chip-separator">/</span><span class="mono" id="body-count-chip">3 + 1 BODY</span></div>
+
+    <aside id="panel" class="panel" aria-label="模拟控制台">
+      <div class="panel-header"><div><span class="eyebrow">SIMULATION CONTROLS</span><h2>控制台</h2></div><button id="restore-defaults" class="text-button" title="恢复所有参数、精度与画面设置，并重新演算">恢复默认</button></div>
+      <div class="panel-scroll">
+        <details id="body-manager-section" class="control-group" open><summary><span><span class="section-number">01</span><span class="summary-title">天体管理与参数<span class="help"><button class="help-dot" type="button" aria-label="查看天体管理说明" aria-expanded="false">?</button><span class="help-copy" hidden>列表只显示天体名称与颜色；点击“编辑”或在画布上选中天体，在对应天体行下方展开的编辑器里调整名称、质量、位置与视觉大小。名称与颜色直接来自模拟，恒星与行星会获得各自风格的随机名字。名称可随时修改，清空后重新随机命名。<br><br>每次开始、切换预设或恢复默认会随机恒星质量（6.5×10⁵～1.8×10⁶，让运动节奏更平缓），色温、颜色与大小不再随机，而是由质量按物理关系推出：1e6 质量对应 1 太阳质量，光度 ∝ M^3.5、半径 ∝ M^0.8，再由斯特藩-玻尔兹曼关系得到有效温度，颜色取该温度下的黑体辐射色。质量越大的星越蓝越大，越小越红越小；因此八字 / 束缚构型的三颗等质量恒星颜色相同。点「重新随机现有恒星」时各星质量在共同基准上下 20% 内变化，颜色随之改变并同步匹配速度。手动改恒星质量会重算颜色与大小，想保留自定义颜色请先改质量再改颜色。手动质量范围不变。<br><br>天体数不是 4 时，01 内的三维起始位置会禁用，行内编辑器仍可编辑当前天体。行星相碰会并合并产生碎屑；靠近恒星或黑洞时可被潮汐撕裂。观测文明所在行星碰撞、撕裂或被吞噬后，纪元固定为“文明已毁灭”。</span></span></span></span><svg class="icon"><use href="#i-chevron"/></svg></summary><div class="group-content">
+          <div id="body-list" class="body-list" role="list" aria-label="天体列表"></div>
+          <p id="body-editor-empty" class="group-hint body-editor-empty">尚未选择天体。</p>
+          <section id="body-editor" class="body-editor" aria-label="天体参数行内编辑器" hidden>
+            <div class="body-editor-head"><div class="body-editor-title"><span id="body-editor-dot" class="body-editor-dot" aria-hidden="true"></span><strong id="body-editor-name">天体</strong><span id="body-editor-tag" class="body-tag">恒星</span></div></div>
+            <label class="body-name-field" for="body-editor-name-input"><span>名称</span><input id="body-editor-name-input" class="body-name-input" type="text" maxlength="24" autocomplete="off" spellcheck="false" placeholder="留空重新随机命名"></label>
+            <div id="body-editor-controls" class="body-editor-controls"></div>
+            <p id="body-editor-status" class="group-hint" role="status"></p>
+          </section>
+
+          <button id="toggle-add-star" class="body-add-button" type="button" aria-expanded="false" aria-controls="add-star-form">
+            <span class="body-add-icon" aria-hidden="true">＋</span>
+            <span class="body-add-copy"><strong id="add-star-toggle-label">添加天体</strong><small>调参添加，或随机生成</small></span>
+            <svg class="icon body-add-chevron" aria-hidden="true"><use href="#i-chevron"/></svg>
+          </button>
+          <div id="add-star-form" class="add-star-form" hidden>
+            <div class="add-star-tabs" role="tablist" aria-label="添加天体方式">
+              <button id="add-mode-manual" class="add-star-tab" type="button" role="tab" aria-selected="true" aria-controls="add-star-manual">调参添加</button>
+              <button id="add-mode-random" class="add-star-tab" type="button" role="tab" aria-selected="false" aria-controls="add-star-random">随机生成</button>
+            </div>
+            <div id="add-star-manual" role="tabpanel" aria-labelledby="add-mode-manual">
+              <div class="add-star-grid">
+              <label class="field-label" for="add-star-name">名称（可选）</label>
+              <input id="add-star-name" class="text-input compact" type="text" maxlength="24" autocomplete="off" spellcheck="false" placeholder="留空随机命名">
+              <label class="field-label" for="add-star-count">数量</label>
+              <input id="add-star-count" class="number-input compact" type="number" min="1" max="16" step="1" value="1" aria-label="新天体数量（1～16）">
+              <label class="field-label" for="add-star-placement">放置方式</label>
+              <select id="add-star-placement" class="initial-select compact"><option value="ring">环带</option><option value="random">随机</option><option value="manual">手动坐标</option></select>
+              <label class="field-label" for="add-star-type">类型</label>
+              <select id="add-star-type" class="initial-select compact"><option value="star">恒星</option><option value="planet">行星（受约束）</option></select>
+              <label class="field-label" for="add-star-velocity">初速度</label>
+              <select id="add-star-velocity" class="initial-select compact"><option value="circular">圆周</option><option value="rest">静止</option><option value="manual">手动 vx/vy/vz</option></select>
+              <label class="field-label" for="add-star-mass">质量</label>
+              <input id="add-star-mass" class="number-input compact" type="number" min="0" max="100000000" step="1000" value="100000" aria-label="新天体质量（0～1e8）">
+              <label class="field-label" for="add-star-color">颜色</label>
+              <input id="add-star-color" class="color-input" type="color" value="#8fd4ff" aria-label="新天体颜色">
+              </div>
+              <div id="add-star-coordinate-fields" class="add-star-fields" hidden>
+              <span class="fields-caption">坐标 XYZ（−20～20）</span>
+              <div class="triple-fields">
+              <label>x<input id="add-star-x" class="number-input" type="number" min="-20" max="20" step="0.1" value="3" aria-label="新天体 X 坐标"></label>
+              <label>y<input id="add-star-y" class="number-input" type="number" min="-20" max="20" step="0.1" value="0" aria-label="新天体 Y 坐标"></label>
+              <label>z<input id="add-star-z" class="number-input" type="number" min="-20" max="20" step="0.1" value="0" aria-label="新天体 Z 坐标"></label>
+              </div>
+              </div>
+              <div id="add-star-velocity-fields" class="add-star-fields" hidden>
+              <span class="fields-caption">初速度 vx / vy / vz（模拟单位／模拟秒）</span>
+              <div class="triple-fields">
+              <label>vx<input id="add-star-vx" class="number-input" type="number" step="0.05" value="0" aria-label="新天体 vx"></label>
+              <label>vy<input id="add-star-vy" class="number-input" type="number" step="0.05" value="0" aria-label="新天体 vy"></label>
+              <label>vz<input id="add-star-vz" class="number-input" type="number" step="0.05" value="0" aria-label="新天体 vz"></label>
+              </div>
+              </div>
+              <div class="add-star-actions"><button id="add-star" class="secondary-button primary-outline" type="button">确认添加</button><button id="cancel-add-star" class="secondary-button" type="button">取消</button></div>
+            </div>
+            <div id="add-star-random" class="add-star-random" role="tabpanel" aria-labelledby="add-mode-random" hidden>
+              <p class="add-star-hint">恒星紧凑错落、向内掠过；同批行星随机选一颗主星，按圆轨道初速度生成。添加后自动适应视野。</p>
+              <div class="add-star-grid">
+                <label class="field-label" for="random-star-count">数量</label>
+                <input id="random-star-count" class="number-input compact" type="number" min="1" max="16" step="1" value="3" aria-label="随机生成天体数量（1～16）">
+                <label class="field-label" for="random-star-type">类型</label>
+                <select id="random-star-type" class="initial-select compact"><option value="mixed">混合（恒星 + 行星）</option><option value="star">恒星</option><option value="planet">行星（受约束）</option></select>
+                <label class="field-label" for="random-star-placement">分布</label>
+                <select id="random-star-placement" class="initial-select compact"><option value="random">紧凑立体</option><option value="ring">错落环带</option></select>
+              </div>
+              <div class="add-star-actions"><button id="random-add-star" class="secondary-button primary-outline" type="button">随机生成并添加</button><button id="cancel-random-add-star" class="secondary-button" type="button">取消</button></div>
+              <button id="randomize-stars" class="text-button random-star-reset" type="button" title="重新随机恒星质量，并按质量推算色温、颜色与大小">重新随机现有恒星</button>
+            </div>
+          </div>
+          <details id="initial-position-section" class="sub-details"><summary><span class="summary-title">三维起始位置<span class="help"><button class="help-dot" type="button" aria-label="查看三维起始位置说明" aria-expanded="false">?</button><span class="help-copy" hidden>坐标为起始值，不是实时位置；编辑后点击“应用初态”才会改变演算。XYZ 各轴 −20～20。在 ±范围内从多组候选中挑选更分散的三维位置，并以绕转为主匹配初速度。最小间距用于初态；高密度无法满足时使用均匀三维布局。应用会重置时间及文明，保留暂停状态、质量与精度；任意三维位置不会继续保持八字轨道。</span></span></span><svg class="icon"><use href="#i-chevron"/></svg></summary><div class="sub-details-content">
+            <label class="initial-mode-label" for="position-mode">位置来源</label>
+            <select id="position-mode" class="initial-select"><option value="preset">使用当前轨道预设</option><option value="manual">手动 XYZ 坐标</option><option value="random">每次重置随机三维位置</option></select>
+            <div id="position-controls" class="position-controls"></div>
+            <div id="position-random-controls"></div>
+            <div class="initial-actions"><button id="randomize-positions" class="secondary-button">三维随机并应用</button><button id="apply-positions" class="secondary-button primary-outline">应用初态</button></div>
+            <button id="restore-positions" class="secondary-button">恢复当前预设位置</button>
+            <p id="initial-position-status" class="group-hint" role="status">坐标为起始值，编辑后点击应用初态。</p>
+          </div></details>
+          <div class="body-list-footer"><p id="body-list-status" class="group-hint" role="status">共 4 个天体（3 恒星 · 1 行星）。</p><button id="restore-default-bodies" class="text-button" type="button">恢复默认四体</button></div>
+        </div></details>
+        <details id="basic-controls-section" class="control-group" open><summary><span><span class="section-number">02</span>基础控制</span><svg class="icon"><use href="#i-chevron"/></svg></summary><div class="group-content">
+          <section class="dynamics-card" aria-label="引力与初始轨道">
+            <div class="field-label-row"><label for="orbit-preset">引力与初始轨道</label><span class="help"><button class="help-dot" type="button" aria-label="查看引力与初始轨道说明" aria-expanded="false">?</button><span id="dynamics-description" class="help-copy" hidden>归一化引力，束缚初态；所有轨迹都由实时积分产生。</span></span></div>
+            <select id="orbit-preset"><option value="figure8">八字三体 · 外轨行星</option><option value="bound">混沌三体 · 束缚初速</option><option value="source">原源码 · 原始引力与随机初速</option></select>
+            <div id="dynamics-controls"></div>
+          </section>
+          <section class="precision-card" aria-labelledby="precision-title">
+            <div class="precision-heading"><div><span class="eyebrow">YOSHIDA / 4TH ORDER</span><h3 id="precision-title">模拟精度<span class="help"><button class="help-dot" type="button" aria-label="查看模拟精度说明" aria-expanded="false">?</button><span class="help-copy" hidden>细分时间步，提高数值精度。<br><strong>不改变模拟速度。</strong></span></span></h3></div><output id="precision-value" for="precision">1<span>×</span></output></div>
+            <label class="sr-only" for="precision">模拟精度，1 到 128 个积分子步</label>
+            <input id="precision" type="range" min="0" max="7" step="1" value="0" aria-valuetext="1 倍，原版精度">
+            <div class="range-scale"><span>1× 原版</span><span>16×</span><span>128× 精细</span></div>
+            <div class="precision-meta"><span>积分步长</span><code id="step-size">3.333 × 10⁻³</code></div>
+          </section>
+          <section class="sub-block speed-block" aria-labelledby="speed-title">
+            <div class="sub-block-heading"><span class="eyebrow">SIMULATION CLOCK</span><h3 id="speed-title" class="sub-block-title">时间倍率<span class="help"><button class="help-dot" type="button" aria-label="查看时间倍率说明" aria-expanded="false">?</button><span class="help-copy" hidden>浏览器扩展：每个真实秒推进的模拟时间倍数。暂停时仍按此倍率换算抛掷速度。</span></span></h3></div>
+            <div id="speed-control"></div>
+          </section>
+          <section class="sub-block" aria-label="背景音乐">
+            <div id="music-volume-control"></div>
+            <p class="group-hint">Day One · Hans Zimmer</p>
+            <p id="music-status" class="group-hint" role="status" hidden></p>
+          </section>
+        </div></details>
+        <details id="visual-settings-section" class="control-group"><summary><span><span class="section-number">03</span>画面设置</span><svg class="icon"><use href="#i-chevron"/></svg></summary><div class="group-content">
+          <section class="sub-block" aria-label="背景与显示">
+            <div id="view-controls"></div>
+            <label class="toggle-row"><span>星云背景</span><input id="nebula" type="checkbox" checked><span class="switch" aria-hidden="true"></span></label>
+            <label class="toggle-row"><span>实时时钟</span><input id="showClock" type="checkbox" checked><span class="switch" aria-hidden="true"></span></label>
+            <label class="toggle-row"><span>纪元与文明状态</span><input id="showEpoch" type="checkbox" checked><span class="switch" aria-hidden="true"></span></label>
+            <label class="toggle-row"><span>天体标签</span><input id="labels" type="checkbox" checked><span class="switch" aria-hidden="true"></span></label>
+            <label class="toggle-row"><span>参考网格</span><input id="grid" type="checkbox"><span class="switch" aria-hidden="true"></span></label>
+            <label class="toggle-row"><span>亮色背景星点</span><input id="stars" type="checkbox"><span class="switch" aria-hidden="true"></span></label>
+            <label class="toggle-row"><span>柔和光晕</span><input id="bloom" type="checkbox" checked><span class="switch" aria-hidden="true"></span></label>
+            <label class="toggle-row"><span>鼠标视差旋转 <code>rxz</code></span><input id="rxz" type="checkbox" checked><span class="switch" aria-hidden="true"></span></label>
+            <button id="reset-view" class="secondary-button">复位视角</button>
+          </section>
+        </div></details>
+        <details id="advanced-section" class="control-group"><summary><span><span class="section-number">04</span>高级</span><svg class="icon"><use href="#i-chevron"/></svg></summary><div class="group-content">
+          <section class="relativity-card" aria-labelledby="relativity-title">
+            <div class="relativity-heading"><div><span class="eyebrow">WEAK-FIELD / CONSERVATIVE 1PN</span><h3 id="relativity-title">广义相对论（弱场保守 1PN 近似）<span class="help"><button class="help-dot" type="button" aria-label="查看相对论说明" aria-expanded="false">?</button><span class="help-copy" hidden>逐对加入标准的两体 1PN 相对加速度（Einstein–Infeld–Hoffmann 风格的弱场保守修正）：包含轨道近日点进动，每圈约 6πGM/(a(1−e²)c²) 弧度。逐对反对称的构造使牛顿总动量保持到机器精度（实测 1.2×10⁻¹⁵）；牛顿角动量不是严格守恒量（相对漂移约 1.9×10⁻⁵/c²；严格守恒的是含 1PN 修正的正则量，本实现未单独输出）。<br><strong>不含 EIH 三体交叉项、引力波辐射反作用、光线偏折 / 引力透镜、黑洞与强场物理，也不改变显示时钟的引力时间膨胀。</strong><br><br>本演示没有 SI 单位标定：c 是归一化光速，默认 10，范围 0.05～50，滑条为对数刻度。c 越小相对论效应越强，也越容易破坏 1PN 的适用条件 v ≪ c 与 G·M/(r·c²) ≪ 1，此时 v/c 读数会给出警告。</span></span></h3></div></div>
+            <label class="toggle-row"><span>启用 1PN 修正 <code>relativity</code></span><input id="relativity" type="checkbox"><span class="switch" aria-hidden="true"></span></label>
+            <div id="relativity-controls"></div>
+            <div class="relativity-readout"><span class="readout-label">最大速度比 v/c</span><output id="max-speed-over-c" for="lightSpeed">0.000</output><span id="max-speed-over-c-note" class="readout-note">低速区</span></div>
+          </section>
+          <section class="sub-block" aria-labelledby="softening-title"><h3 id="softening-title" class="sub-block-title">引力软化<span class="help"><button class="help-dot" type="button" aria-label="查看引力软化说明" aria-expanded="false">?</button><span class="help-copy" hidden>完整保留原源码的三段引力公式，包括过渡边界的力跳变。</span></span></h3><div id="gravity-controls"></div></section>
+          <section class="sub-block" aria-labelledby="constraint-title"><h3 id="constraint-title" class="sub-block-title">第四天体约束<span class="help"><button class="help-dot" type="button" aria-label="查看第四天体约束说明" aria-expanded="false">?</button><span class="help-copy" hidden>行星超出 bz 后，施加指向系统质心的约束力。前三个天体不受此约束。</span></span></h3><div id="constraint-controls"></div></section>
+          <section class="sub-block" aria-labelledby="boundary-title"><h3 id="boundary-title" class="sub-block-title">边界与运行<span class="help"><button class="help-dot" type="button" aria-label="查看边界与运行说明" aria-expanded="false">?</button><span class="help-copy" hidden>DD 只报告越界，和所给源码一致，不会自动重置。</span></span></h3><div id="runtime-controls"></div></section>
+        </div></details>
+
+        <div class="panel-footer"><span class="mini-orbit" aria-hidden="true">◎</span><span>Yos 源码移植 · 本地运行 · 无外部依赖</span><button id="about" class="icon-button" title="关于与操作说明" aria-label="关于与操作说明"><svg class="icon"><use href="#i-info"/></svg></button></div>
+      </div>
+    </aside>
+
+    <div class="bottom-left">
+      <section id="detail-panel" class="detail-panel" aria-label="详细观测">
+        <div class="detail-head"><div><span class="eyebrow">OBSERVATION DETAIL</span><h2>详细观测<span class="help"><button class="help-dot" type="button" aria-label="查看详细观测说明" aria-expanded="false">?</button><span class="help-copy" hidden>按行星到三颗恒星的距离计算日照。温和且平稳判为恒纪元；过冷、过热、近星或剧烈波动判为乱纪元。0.1 模拟秒 = 1 演示年，非真实天文年代。</span></span></h2></div><span id="detail-era" class="detail-era">纪元观测中</span></div>
+        <div class="detail-telemetry" aria-label="运行状态"><div><span>模拟时间</span><strong id="sim-time">0.00<small>s</small></strong></div><div><span>渲染帧率</span><strong id="fps">—<small>FPS</small></strong></div></div>
+        <div id="detail-epoch" class="detail-epoch">
+          <div class="epoch-metrics"><span>相对辐照 <strong id="flux-value">—</strong></span><span>示意温度 <strong id="temperature-value">—</strong></span><span>日照波动 <strong id="variation-value">—</strong></span><span>最近恒星 <strong id="nearest-star-value">—</strong></span></div>
+          <div class="detail-events-head"><span>纪元事件</span><span>最近 8 条</span></div>
+          <ol id="epoch-events" class="epoch-events"></ol>
+        </div>
+      </section>
+      <div class="keyboard-hints"><span><kbd>Space</kbd> 暂停</span><span><kbd>R</kbd> 重新演算</span><span><kbd>H</kbd> 壁纸模式</span><span class="mouse-hint">拖动旋转 · 拖拽天体抛出</span><span><kbd>Esc</kbd> 取消选择</span><span><kbd>Del</kbd> 删除天体</span></div>
+    </div>
+    <div id="boundary-warning" class="warning-chip" hidden><span class="warning-dot"></span><span id="warning-text">天体已超出设定范围</span><button id="warning-reset">重新演算</button></div>
+  </div>
+
+  <button id="exit-wallpaper" class="exit-wallpaper" title="退出壁纸模式（H）" aria-label="退出壁纸模式"><svg class="icon"><use href="#i-settings"/></svg><span>显示控制台</span></button>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <dialog id="about-dialog"><div class="dialog-header"><div><div class="eyebrow">ABOUT THIS SIMULATION</div><h2>让混沌，在浏览器中演算。</h2></div><button id="close-about" class="icon-button" aria-label="关闭说明"><svg class="icon"><use href="#i-close"/></svg></button></div>
+    <p>这是 Yos SceneScript 的独立浏览器移植，保留原引力软化与第四天体约束，并支持天体管理（增删、行内编辑与随机生成）、上帝之手拖动与弱场保守 1PN 相对论修正。每颗恒星按自己的节奏闪烁，四芒与光晕同步放大、收小。背景星点与时钟日期带有柔和光晕。开启鼠标视差后，移动鼠标可以绕恒星质心转动视角，从不同角度观察恒星和行星。质心在画面中的位置固定，远处星空缓慢跟上。每次开始演算都会为恒星随机生成色温、质量与半径。</p>
+    <h3>精度滑动条如何工作？</h3><p>每个逻辑帧的总时间不变，把原时间步分成 1～128 个子步，每个子步都执行完整 Yoshida 四阶积分。越高越细致，也越消耗 CPU。采样固定为每秒 60 个逻辑帧，屏幕刷新率不影响模拟速度。</p>
+    <h3>为什么上一版看起来在乱飞？</h3><p>原源码直接把 G = 6.67430×10⁻¹¹ 与显示坐标、质量和随机速度混用：默认速度远高于此尺度的逃逸速度。新默认引力倍率为 10000×，八字三体与外轨行星采用束缚初速，默认 16× 精度、3× 时间倍率。不是固定动画，也不钳速度或偷偷把天体拉回。控制台可切换束缚随机预设或原源码模式。</p>
+    <h3>三维起始位置</h3><p>01 天体管理中的“三维起始位置”提供四天体独立的 XYZ 数值和滑条，以及随机三维位置、随机范围与最小初始间距。编辑只修改待应用的起始值，点击应用会重置演算与文明记录。手动模式重置复用坐标；随机模式每次重新采样，恢复预设则返回当前轨道初态。观测模式为任意新位置生成匹配引力尺度的三维初速，不沿用二维八字初速；这不保证任意布局长期稳定。原源码模式仍使用原随机初速度。</p>
+    <h3>恒纪元与乱纪元</h3><p>相对辐照 F = Σ(m/10⁶)³⋅⁵ / 距离²。依据温和区间和 1.2 模拟秒内的日照波动判定，使用滞回避免闪烁。持续极端环境会让文明毁灭，宜居窗口重新出现后新文明复苏；若观测行星与其他行星相碰、被恒星潮汐撕裂，或穿过恒星碰撞半径被吞噬，则文明立即终结，纪元固定为“文明已毁灭”，不再复苏，直到重置或恢复默认天体。示意温度与演示年只是明确标尺下的观测规则，不是对真实气候的精确预测；每 0.1 模拟秒代表 1 年。潮汐撕裂按洛希极限与持续时间简化判定；撕裂后的质量与线性动量转入主星，碎屑只作视觉表现。</p>
+    <h3>原源码兼容与物理限制</h3><p>视频简介与本次源码的算法不同，因此以源码为准。原引力公式在软化边界存在力跳变，第四天体还有人为约束；提高子步数不会修复物理模型，也不保证混沌轨道长期一致。</p>
+    <h3>视中心与悬停坐标</h3><p>视中心实时跟随所有恒星的质量加权质心，行星不参与视中心计算。鼠标划过天体时，画面直接在其旁绘出细环、引线与两行标注：第一行是该天体相对视中心的 [X,Y,Z]（两位小数，沿世界坐标轴，旋转镜头不会改变读数，单位为模拟单位），第二行是天体名称；鼠标离开后标注渐隐。镜头始终自动取景，把全部天体收进画面。若所有恒星质量为零，视中心改用恒星位置的平均值；若没有恒星，则使用世界原点。物理积分与行星约束仍采用原有系统质心。</p>
+    <p>切换到后台自动暂停，不补算隐藏期间的时间。页面响应间隔超过 0.5 秒时会明确暂停，需点击继续。数值溢出时回滚到本帧开始的有限状态并提示，不会偷偷限速或修改引力。</p>
+    <p>原文件未包含 Wallpaper Engine 场景、模型、材质及其他脚本。本版用程序化球体与光晕重绘，不能保证原视频材质逐像素相同。DD 仅提示越界，不会自行复位。</p>
+    <h3>天体管理：行内编辑与两种添加方式</h3><p>01 底部的大按钮展开后有两种方式。「调参添加」一次添加 1～16 个天体，选择放置方式（环带 / 随机 / 手动坐标）、初速度（圆周 / 静止 / 手动 vx vy vz）、质量、颜色与类型（恒星或受约束行星）；环带 + 圆周直接交给物理模块的 {circular:true} 模板，其余组合由界面算好坐标或速度后逐个添加。「随机生成」按数量与类型创建立体分散或错落环带布局，同时兼顾三维距离和屏幕间距。行星优先放在内带，恒星分布在外层；初速度参考现有与本批所有天体的引力和行星约束，叠加轻微倾斜与扰动。新增恒星总质量通常控制在现有恒星的 32% 以内，避免一次加入过多重星；添加后自动适应视野。行星质量保持在约束上限内。列表中的名称与颜色直接来自模拟；选中行或点击“编辑”后，该行按钮变为“收起”，编辑器就在该行下方展开，可调整该天体的名称、质量、三维位置与视觉大小；再次点击“收起”关闭该行编辑器。删除至少保留一个天体，“恢复默认四体”还原三颗恒星与一颗外轨行星，并为它们随机取名。天体总数不是 4 时，“三维起始位置”编辑区会禁用，而不是抛错。「手动坐标」给出一组 x/y/z（每轴钳制在 -20～20）；一次添加多个而只给一组坐标时，第 1 个精确落在该点，其余绕最后一组坐标在 XZ 平面按半径 0.6 的小圆均匀错开（y 不变），以免新天体叠在同一点被引力瞬间炸开。</p>
+    <h3>上帝之手：选择、拖动与抛出</h3><p>在画布上单击天体即可选中（单击空处或按 Esc 取消），选中的天体带高亮圆环、列表中对应行也会高亮。按住天体拖动会实时改变它的位置，松开时按最近约 130 毫秒的指针位移换算成模拟初速度：v = Δ世界坐标 ÷ (TIME_SCALE × 实际经过的模拟秒数)；实际模拟时间包含时间倍率；暂停时按时间倍率（钳制在 0.01～1000）折算而不是取零，所以暂停状态下拖动同样会保留速度。拖动期间天体被 hold 住、不参与积分，并显示临时拖动导引线；拖动天体不会旋转镜头，空白处拖动仍然旋转镜头，右键拖动始终旋转镜头。Delete 删除选中的天体（至少保留一个）。相对论开启时投掷速度上夹到 min(20, 0.9c)，避免一步就破坏 v ≪ c 的 1PN 前提。被拖恒星质量占恒星总质量比例很大时（例如只剩一颗星），视图会跟着质心走，指针追踪会变钝；拖动期间删除其它天体，拖动会跟着同一颗星继续（索引自动左移），删除被拖动的那颗则会取消拖动。</p>
+    <h3>广义相对论（弱场保守 1PN 近似）</h3><p>启用后逐对加入标准的两体 1PN 相对加速度（Einstein–Infeld–Hoffmann 风格的弱场保守修正），因此包含轨道近日点进动（每圈约 6πGM/(a(1−e²)c²) 弧度）。逐对反对称的构造使牛顿总动量保持到机器精度（实测 1.2×10⁻¹⁵）；牛顿角动量不是严格守恒量（相对漂移约 1.9×10⁻⁵/c²；严格守恒的是含 1PN 修正的正则量，本实现未单独输出）。它不包含 EIH 三体交叉项、引力波辐射反作用、光线偏折 / 引力透镜、黑洞与强场物理，也不改变显示时钟的引力时间膨胀。演示没有 SI 单位标定：c 是归一化光速，默认 10，范围 0.05～50，滑条为对数刻度，数值输入接受 [0.05, 50] 内的精确值。减小 c 会放大相对论效应，但也会破坏 1PN 的适用条件 v ≪ c 与 G·M/(r·c²) ≪ 1；v/c 超过 0.3 时读数会以警告样式显示。</p>
+    <div class="dialog-shortcuts"><span><kbd>Space</kbd> 暂停 / 继续</span><span><kbd>R</kbd> 随机重置</span><span><kbd>H</kbd> 隐藏界面</span><span><kbd>P</kbd> 切换面板</span><span><kbd>F</kbd> 全屏</span><span><kbd>C</kbd> 适应视野</span><span><kbd>Esc</kbd> 取消选择</span><span><kbd>Del</kbd> 删除天体</span></div>
+    <p class="attribution">原作者：--Sykm-- / sykm · <a href="https://www.bilibili.com/video/BV1gDg9z5EKP/" target="_blank" rel="noopener noreferrer">原视频 ↗</a> · 本地离线文件，默认不保存个人数据或向外部发送请求。</p>
+  </dialog>
+</body>
+</html>
