@@ -11,14 +11,14 @@ const BUNDLE = path.resolve(SRC, '..', '三体模拟.html');
 const parts = ['physics.js', 'renderer.js', 'epochs.js', 'app.js'];
 
 const html = await readFile(BUNDLE, 'utf8');
-const musicSource = await readFile(path.join(SRC, 'assets', 'background-music.mp3'));
+const musicSource = await readFile(path.join(SRC, 'assets', 'background-music.mp3')).catch(() => null);
 const musicData = html.match(/<video\b[^>]*src="data:audio\/mpeg;base64,([^"]+)"/);
-const musicMatches = Boolean(musicData && Buffer.from(musicData[1], 'base64').equals(musicSource));
+const musicMatches = Boolean(musicSource && musicData && Buffer.from(musicData[1], 'base64').equals(musicSource));
 const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)];
 const styles = [...html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/g)];
 const report = { bundle: BUNDLE, bytes: Buffer.byteLength(html), inlineScripts: scripts.length, inlineStyles: styles.length, scripts: [], external: [], problems: [] };
-report.music = { embedded: Boolean(musicData), bytes: musicSource.length, identical: musicMatches };
-if (!musicMatches) report.problems.push('embedded music differs from the source MP3');
+report.music = { embedded: Boolean(musicData), sourceInRepo: Boolean(musicSource), bytes: musicSource ? musicSource.length : 0, identical: musicSource ? musicMatches : null };
+if (musicSource && !musicMatches) report.problems.push('embedded music differs from the source MP3');
 
 for (const [, attrs, code] of scripts) {
   const entry = { attrs: attrs.trim(), bytes: Buffer.byteLength(code), parses: true, source: null, identical: false, sha256: createHash('sha256').update(code).digest('hex').slice(0, 16) };

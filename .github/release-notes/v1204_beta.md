@@ -12,6 +12,10 @@
 
 完整功能说明、操作速查表和源码结构见 [README](https://github.com/mengzddnb/three-body-simulation#readme)。
 
+## 背景音乐
+
+仓库里不存放 `assets/background-music.mp3`（版权原因，`.gitignore` 已忽略）。本附件已经把整首《Day One (Interstellar Theme)》内联进 HTML，双击即可播放；从源码重建时如果没有这个音频文件，构建仍然成功，只是没有声音。
+
 ## 校验
 
 ```

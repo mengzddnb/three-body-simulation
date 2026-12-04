@@ -14,6 +14,8 @@ node tools/build.mjs     # 生成 ../三体模拟.html
 
 主分支 `main` 上的源码对应 1204-beta 版本。
 
+背景音乐同理：仓库里不存放 `assets/background-music.mp3`，本附件里已内联；要逐字节重建需要先把这个音频放回 `assets/`（做法见分支里的 `SNAPSHOT.md`）。
+
 ## 校验
 
 ```
