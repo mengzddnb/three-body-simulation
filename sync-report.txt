@@ -1,0 +1,5 @@
+job: sync-release-notes
+run: 48033273455
+commit: d464740bb7a45767778bf75ee09455f2b6476d0c
+status: ok
+applied: v1203_stable=ok v1204_beta=ok
