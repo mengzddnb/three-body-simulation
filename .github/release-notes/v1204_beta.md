@@ -16,6 +16,8 @@
 
 仓库里不存放 `assets/background-music.mp3`（版权原因，`.gitignore` 已忽略）。本附件已经把整首《Day One (Interstellar Theme)》内联进 HTML，双击即可播放；从源码重建时如果没有这个音频文件，构建仍然成功，只是没有声音。
 
+> 提示：从 v1205 起，发布成品已不再内联音乐（见 v1205 的发布说明）。
+
 ## 校验
 
 ```

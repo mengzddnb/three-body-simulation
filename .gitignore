@@ -20,9 +20,10 @@ desktop.ini
 *.log
 *.tmp
 .cache/
+/test-results/
 
 # ---- 打包成品（通过 GitHub Release 分发，不入库）----
 /三体模拟*.html
 
-# ---- 背景音乐（版权原因不入库，只内联进成品；需要时自行放回）----
+# ---- 背景音乐（版权原因不入库；1205 起成品也不再内联，需要时自行放回再构建）----
 /assets/background-music.mp3
