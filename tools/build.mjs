@@ -6,8 +6,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const html = await fs.readFile(path.join(root, 'index.html'), 'utf8');
 const css = await fs.readFile(path.join(root, 'styles.css'), 'utf8');
 let bundled = html.replace('  <link rel="stylesheet" href="styles.css">', '  <style>\n' + css + '\n  </style>');
-// The soundtrack is copyrighted and is not tracked in the repository, so it is an
-// optional input: present -> inlined, absent -> the build still succeeds without audio.
+// 背景音乐受版权保护，默认不进仓库：有音频就内联，没有就删掉 src 属性，构建照样成功。
 let music = null;
 try {
   music = await fs.readFile(path.join(root, 'assets', 'background-music.mp3'));
@@ -26,6 +25,6 @@ for (const name of ['physics.js', 'epochs.js', 'renderer.js', 'app.js']) {
   // Run after the markup exists. Escape script closers for any future edits.
   bundled = bundled.replace('</body>', '  <script>\n' + script.replace(/<\/script/gi, '<\\/script') + '\n  </script>\n</body>');
 }
-const output = path.resolve(root, '..', '三体模拟.html');
+const output = path.resolve(root, '..', process.argv[2] || '三体模拟.html');
 await fs.writeFile(output, bundled, 'utf8');
 console.log('Built: ' + output + ' (' + Buffer.byteLength(bundled) + ' bytes)');

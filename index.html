@@ -159,7 +159,7 @@
         <details id="basic-controls-section" class="control-group" open><summary><span><span class="section-number">02</span>基础控制</span><svg class="icon"><use href="#i-chevron"/></svg></summary><div class="group-content">
           <section class="dynamics-card" aria-label="引力与初始轨道">
             <div class="field-label-row"><label for="orbit-preset">引力与初始轨道</label><span class="help"><button class="help-dot" type="button" aria-label="查看引力与初始轨道说明" aria-expanded="false">?</button><span id="dynamics-description" class="help-copy" hidden>归一化引力，束缚初态；所有轨迹都由实时积分产生。</span></span></div>
-            <select id="orbit-preset"><option value="figure8">八字三体 · 外轨行星</option><option value="bound">混沌三体 · 束缚初速</option><option value="source">原源码 · 原始引力与随机初速</option></select>
+            <select id="orbit-preset"><option value="figure8">八字三体 · 外轨行星</option><option value="bound">混沌三体 · 束缚初速</option><option value="source">纯“随机生成”</option></select>
             <div id="dynamics-controls"></div>
           </section>
           <section class="precision-card" aria-labelledby="precision-title">
@@ -204,8 +204,6 @@
           <section class="sub-block" aria-labelledby="constraint-title"><h3 id="constraint-title" class="sub-block-title">第四天体约束<span class="help"><button class="help-dot" type="button" aria-label="查看第四天体约束说明" aria-expanded="false">?</button><span class="help-copy" hidden>行星超出 bz 后，施加指向系统质心的约束力。前三个天体不受此约束。</span></span></h3><div id="constraint-controls"></div></section>
           <section class="sub-block" aria-labelledby="boundary-title"><h3 id="boundary-title" class="sub-block-title">边界与运行<span class="help"><button class="help-dot" type="button" aria-label="查看边界与运行说明" aria-expanded="false">?</button><span class="help-copy" hidden>DD 只报告越界，和所给源码一致，不会自动重置。</span></span></h3><div id="runtime-controls"></div></section>
         </div></details>
-
-        <div class="panel-footer"><span class="mini-orbit" aria-hidden="true">◎</span><span>Yos 源码移植 · 本地运行 · 无外部依赖</span><button id="about" class="icon-button" title="关于与操作说明" aria-label="关于与操作说明"><svg class="icon"><use href="#i-info"/></svg></button></div>
       </div>
     </aside>
 

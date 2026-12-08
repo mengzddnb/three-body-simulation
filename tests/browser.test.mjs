@@ -191,9 +191,20 @@ try {
     await evaluate('threeBodyApp.simulation.setProperty("trailen",false)');
   });
   await check('reset uses fixed source positions and new random velocities', async () => {
+    // 位置来源改回预设，固定三角形路径仍然可用。
+    await evaluate('threeBodyApp.applyInitialPositions("preset")');
     const before = await evaluate('threeBodyApp.simulation.bodies.map(b=>b.vx)'); await click('reset');
     const after = await evaluate('threeBodyApp.simulation.snapshot()'); assert.equal(after.frameCount, 0); assert.equal(after.simulationTime, 0);
     assert.deepEqual(after.bodies.map(b => [b.x,b.y,b.z]), [[0,1,0],[-.866,-.5,0],[.866,-.5,0],[.1,.1,.1]]); assert.notDeepEqual(after.bodies.map(b => b.vx), before);
+  });
+  await check('the pure-random preset re-randomizes every position and velocity on reset', async () => {
+    await evaluate('threeBodyApp.setPreset("source", true);threeBodyApp.setPaused(true)');
+    assert.equal(await evaluate('threeBodyApp.simulation.snapshotInitialState().mode'), 'random');
+    const first = await evaluate('threeBodyApp.simulation.bodies.map(b=>[b.x,b.y,b.z])');
+    assert.notDeepEqual(first, [[0,1,0],[-.866,-.5,0],[.866,-.5,0],[.1,.1,.1]]);
+    await click('reset');
+    const second = await evaluate('threeBodyApp.simulation.bodies.map(b=>[b.x,b.y,b.z])');
+    assert.notDeepEqual(second, first);
   });
   await check('DD only warns; it never automatically resets', async () => {
     await setInput('DD-number', '.1', 'change'); await evaluate('threeBodyApp.advanceFrames(60)');
@@ -223,7 +234,11 @@ try {
     await click('hide-ui'); assert.equal(await evaluate('document.body.classList.contains("wallpaper")'), true);
     await click('exit-wallpaper'); assert.equal(await evaluate('document.body.classList.contains("wallpaper")'), false);
   });
-  await check('about modal opens and closes', async () => { await click('about'); assert.equal(await evaluate('document.getElementById("about-dialog").open'), true); await click('close-about'); });
+  await check('the panel footer and its about entry point are gone and the dialog stays closed', async () => {
+    assert.equal(await evaluate('document.querySelector(".panel-footer")'), null);
+    assert.equal(await evaluate('document.getElementById("about")'), null);
+    assert.equal(await evaluate('document.getElementById("about-dialog").open'), false);
+  });
   await check('fullscreen button calls the fullscreen API and degrades with a toast when refused', async () => {
     // Headless Chromium has no window to make fullscreen, so requestFullscreen rejects with "not granted".
     // Assert the wiring (the handler really calls the API) and the honest fallback (a toast), then use the
@@ -633,7 +648,7 @@ try {
     await delay(140);
     const hovered = await evaluate('(() => {const t=document.getElementById("help-tip"),d=document.querySelector("#body-manager-section summary .help-dot"),r=t.getBoundingClientRect();return {hidden:t.hidden,text:t.textContent,expanded:d.getAttribute("aria-expanded"),describedby:d.getAttribute("aria-describedby"),left:r.left,top:r.top,right:r.right,bottom:r.bottom};})()');
     assert.equal(hovered.hidden, false);
-    assert(hovered.text.indexOf('随机色温') >= 0, hovered.text);
+    assert(hovered.text.indexOf('由质量按物理关系推出') >= 0, hovered.text);
     assert.equal(hovered.expanded, 'true');
     assert.equal(hovered.describedby, 'help-tip');
     assert(hovered.left >= 8 && hovered.top >= 8 && hovered.right <= 1432 && hovered.bottom <= 952, JSON.stringify(hovered));

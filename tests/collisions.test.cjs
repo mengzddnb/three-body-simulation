@@ -188,14 +188,44 @@ test('a fast near miss outside the collision radius is not merged', () => {
   assert.deepEqual(sim.takeCollisionEvents(), []);
 });
 
-test('Roche radius uses the planet core volume and host/planet mass ratio', () => {
+test('tidal radius follows the rigid Roche law below the host-radius cap and never exceeds it', () => {
   const { sim, star, planet } = tidalScene();
-  const radius = sim.getTidalRadius(planet, star);
-  assert.ok(Math.abs(radius - 2.44 * .018 * Math.cbrt(1000)) < 1e-12);
-  assert.ok(Math.abs(sim.getTidalRadius(planet, { ...star, mass: 8000 }) - 2 * radius) < 1e-12);
-  assert.ok(Math.abs(sim.getTidalRadius({ ...planet, visualScale: 2 }, star) - 2 * radius) < 1e-12);
+  const cap = 12 * sim.bodyCollisionRadius(star);
+  assert.ok(Math.abs(sim.getTidalRadius(planet, star) - cap) < 1e-12, 'a light planet is limited by the host radius');
+  const small = { ...planet, visualScale: .25 }, smallRadius = sim.getTidalRadius(small, star);
+  assert.ok(smallRadius < cap);
+  assert.ok(Math.abs(smallRadius - 1.26 * sim.bodyCollisionRadius(small) * Math.cbrt(1000)) < 1e-12);
+  assert.ok(Math.abs(sim.getTidalRadius(small, { ...star, mass: 8000 }) - 2 * smallRadius) < 1e-12, 'the mass ratio still scales the Roche limit');
+  assert.ok(Math.abs(sim.getTidalRadius({ ...small, visualScale: .5 }, star) - 1.26 * .009 * Math.cbrt(1000)) < 1e-12);
   assert.equal(sim.getTidalRadius(star, planet), 0);
   assert.equal(sim.getTidalRadius({ ...planet, mass: 0 }, star), 0);
+});
+
+test('spawn clearance keeps a new planet outside the tidal zone and the contact distance', () => {
+  const { sim, star, planet } = tidalScene();
+  const clearance = sim.spawnClearance(planet, star);
+  assert.ok(clearance >= 1.6 * sim.getTidalRadius(planet, star));
+  assert.ok(clearance >= 4 * (sim.bodyCollisionRadius(planet) + sim.bodyCollisionRadius(star)));
+  assert.equal(sim.spawnClearance(star, planet), 0);
+  assert.ok(sim.requiredSeparation(3, 0, .05) >= clearance, 'planet/star pairs use the clearance even at the smallest separation');
+  assert.equal(sim.requiredSeparation(0, 1, .05), .05, 'star/star pairs keep the plain separation');
+  assert.equal(sim.requiredSeparation(0, 3, .05), sim.requiredSeparation(3, 0, .05), 'the rule is symmetric');
+});
+
+test('random initial positions never start a planet inside a tidal zone', () => {
+  for (let seed = 1; seed <= 24; seed++) {
+    for (const preset of ['figure8', 'source']) {
+      const sim = new Simulation({ ras: .06, fourthMass: 10 }, seededRandom(seed), { preset, gravityMultiplier: preset === 'source' ? 1 : 10000 });
+      sim.setInitialState({ mode: 'random', randomExtent: 2.6, minSeparation: .05 }); sim.reset();
+      const planet = sim.bodies.find(body => body.constrained);
+      for (const star of sim.bodies) {
+        if (star.constrained) continue;
+        const distance = Math.hypot(star.x - planet.x, star.y - planet.y, star.z - planet.z);
+        assert.ok(distance >= sim.spawnClearance(planet, star) - 1e-9,
+          preset + ' seed ' + seed + ' starts ' + distance.toFixed(4) + ' from a star');
+      }
+    }
+  }
 });
 
 test('sustained tides split a planet into two smaller fragments and conserve mass, centre and momentum', () => {
@@ -300,7 +330,7 @@ test('reset and disabling collisions clear transient tides and reset also clears
   assert.equal(planet.tidalExposure, 0);
   assert.deepEqual(planet.tidalDirection, { x: 0, y: 0, z: 0 });
   assert.deepEqual(sim.takeCollisionEvents(), []);
-  planet.x = .3; planet.y = 0; planet.z = 0;
+  planet.x = .7 * sim.getTidalRadius(planet, sim.bodies[0]); planet.y = 0; planet.z = 0;
   Object.assign(sim.bodies[0], { x: 0, y: 0, z: 0 });
   sim.resolveTidalDisruptions(1);
   assert.equal(sim.collisionEvents.length, 1);
@@ -310,7 +340,8 @@ test('reset and disabling collisions clear transient tides and reset also clears
 
 test('multiple tidal splits preserve indices and only the original observed planet affects civilisation', () => {
   const { sim, star, planet } = tidalScene();
-  sim.addBody({ constrained: true, name: '第二行星', mass: 1, visualScale: 1, x: -.3, y: 0, z: 0 });
+  const inside = .7 * sim.getTidalRadius(planet, star);
+  sim.addBody({ constrained: true, name: '第二行星', mass: 1, visualScale: 1, x: -inside, y: 0, z: 0 });
   const before = totals(sim);
   assert.equal(sim.resolveTidalDisruptions(1), 2);
   assertConserved(before, totals(sim));

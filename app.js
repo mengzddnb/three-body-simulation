@@ -134,6 +134,11 @@
     get: () => settings.speed, set: v => { settings.speed = v; } });
   const backgroundMusic = $('background-music'), musicStatus = $('music-status');
   const DEFAULT_MUSIC_VOLUME = 50;
+  // 音频受版权保护，默认不入库：成品单文件可能在构建时被剥掉 src，或本地缺少音频文件。
+  // 没有音轨时不注册任何播放逻辑，并把控制台里的音乐块藏起来，避免显示一句加载失败。
+  const musicSection = backgroundMusic && backgroundMusic.closest('section');
+  const hasMusicTrack = Boolean(backgroundMusic && backgroundMusic.getAttribute('src'));
+  if (!hasMusicTrack && musicSection) musicSection.hidden = true;
   backgroundMusic.volume = DEFAULT_MUSIC_VOLUME / 100;
   backgroundMusic.muted = false;
   let musicPlayPending = false;
@@ -163,14 +168,17 @@
     $('music-volume').setAttribute('aria-valuetext', value + '%');
     playBackgroundMusic();
   }
-  createControl($('music-volume-control'), { key: 'music-volume', label: '音乐音量（%）', min: 0, max: 100, step: 1, integer: true, source: false,
-    get: () => Math.round(backgroundMusic.volume * 100), set: setMusicVolume });
-  $('music-volume').setAttribute('aria-valuetext', DEFAULT_MUSIC_VOLUME + '%');
-  backgroundMusic.addEventListener('playing', () => showMusicStatus());
-  backgroundMusic.addEventListener('error', () => showMusicStatus('音乐加载失败，请重新打开页面。'));
-  document.addEventListener('pointerdown', playBackgroundMusic, { capture: true });
-  document.addEventListener('keydown', playBackgroundMusic, { capture: true });
-  playBackgroundMusic();
+  if (hasMusicTrack) {
+    createControl($('music-volume-control'), { key: 'music-volume', label: '音乐音量（%）', min: 0, max: 100, step: 1, integer: true, source: false,
+      get: () => Math.round(backgroundMusic.volume * 100), set: setMusicVolume });
+    $('music-volume').setAttribute('aria-valuetext', DEFAULT_MUSIC_VOLUME + '%');
+    backgroundMusic.addEventListener('playing', () => showMusicStatus());
+    // 文件缺失或格式不支持时把整块藏掉，不留一行红色错误。
+    backgroundMusic.addEventListener('error', () => { if (musicSection) musicSection.hidden = true; });
+    document.addEventListener('pointerdown', playBackgroundMusic, { capture: true });
+    document.addEventListener('keydown', playBackgroundMusic, { capture: true });
+    playBackgroundMusic();
+  }
   for (const key of ['rxz']) {
     $(key).checked = sim.properties[key]; $(key).addEventListener('change', () => { sim.setProperty(key, $(key).checked); });
   }
@@ -240,7 +248,11 @@
     const source = sim.dynamics.preset === 'source'; $('orbit-preset').value = sim.dynamics.preset;
     controls.get('gravityMultiplier').sync();
     controls.get('gravityMultiplier').slider.disabled = source; controls.get('gravityMultiplier').numeric.disabled = source;
-    $('dynamics-description').textContent = source ? (sim.initialState.mode === 'preset' ? '原 G 与原始随机初速；原模式可能飞散。' : '原 G 与原始随机初速 + 自定义三维位置，不再是完整原初态。') : 'G × ' + sim.dynamics.gravityMultiplier.toLocaleString() + (sim.initialState.mode === 'preset' ? '，预设初态；' : '，位置匹配的三维初速；') + '轨迹由实时积分产生，不是固定动画。';
+    $('dynamics-description').textContent = source
+      ? (sim.initialState.mode === 'random' ? '原 G；位置与初速都随机生成，每次重置都会重新随机。'
+        : sim.initialState.mode === 'manual' ? '原 G 与原始随机初速 + 手动三维位置，不再是完整原初态。'
+        : '原 G 与原始随机初速，固定三角形初态；原模式可能飞散。')
+      : 'G × ' + sim.dynamics.gravityMultiplier.toLocaleString() + (sim.initialState.mode === 'preset' ? '，预设初态；' : '，位置匹配的三维初速；') + '轨迹由实时积分产生，不是固定动画。';
   }
   function syncAllControls() {
     for (const control of controls.values()) control.sync();
@@ -252,7 +264,9 @@
   }
   function setPreset(preset, silent = false) {
     clearDragState();
-    sim.setDynamics({ preset }); sim.setInitialState({ mode: 'preset' });
+    sim.setDynamics({ preset });
+    // 纯随机生成：位置和初速都重新随机。位置来源仍可在“三维起始位置”里改回固定三角形。
+    sim.setInitialState({ mode: preset === 'source' ? 'random' : 'preset' });
     const properties = preset === 'source' ? DEFAULTS : DEMO_DEFAULTS;
     for (const [key, value] of Object.entries(properties)) sim.setProperty(key, Array.isArray(value) ? [...value] : value);
     sim.setProperty('trailen', false);
@@ -261,7 +275,7 @@
     randomizeStars(preset === 'figure8' || preset === 'bound');
     sim.reset(); renderer.clearCollisionEffects(); epochTracker.reset(); epochTracker.observe(sim.bodies, 0, sim.roles); accumulator = 0; previousTime = null;
     syncInitialControls(); syncAllControls(); updateHUD();
-    if (!silent) toast(preset === 'source' ? '已切换原源码物理模式' : preset === 'figure8' ? '八字三体与外轨行星已启动' : '束缚随机三体已重新生成');
+    if (!silent) toast(preset === 'source' ? '已切换纯随机生成：位置与初速都重新随机' : preset === 'figure8' ? '八字三体与外轨行星已启动' : '束缚随机三体已重新生成');
   }
   syncDynamics();
 
@@ -363,7 +377,6 @@
   $('hide-ui').addEventListener('click', () => setWallpaper(true)); $('exit-wallpaper').addEventListener('click', () => { setWallpaper(false); setPanel(true); });
   $('restore-defaults').addEventListener('click', restoreDefaults); $('reset-view').addEventListener('click', resetView);
   $('fit-view').addEventListener('click', fitView); $('fullscreen').addEventListener('click', toggleFullscreen);
-  $('about').addEventListener('click', () => $('about-dialog').showModal());
   $('close-about').addEventListener('click', () => $('about-dialog').close());
   $('about-dialog').addEventListener('click', e => { if (e.target === $('about-dialog')) { const b = $('about-dialog').getBoundingClientRect(); if (e.clientX < b.left || e.clientX > b.right || e.clientY < b.top || e.clientY > b.bottom) $('about-dialog').close(); } });
 
@@ -705,7 +718,9 @@
     const radii = sim.bodies.map(b => Math.hypot(b.x - center.x, b.y - center.y, b.z - center.z)).sort((a, b) => a - b);
     const inner = clamp((radii[Math.floor(radii.length * .65)] || 1.5) * .95, 2, 5);
     const outer = Math.min(8, inner + 1 + Math.sqrt(count) * .28);
-    const taken = sim.bodies.map(body => ({ x: body.x, y: body.y, z: body.z })), placed = [];
+    const taken = sim.bodies.map(body => ({ x: body.x, y: body.y, z: body.z, constrained: Boolean(body.constrained), mass: body.mass, visualScale: body.visualScale })), placed = [];
+    // 行星候选点必须落在每颗恒星的潮汐撕裂距离之外，否则一出生就被撕碎。
+    const planetProbe = { constrained: true, mass: 100, visualScale: 1.2 };
     renderer.updateProjection();
     const viewCenter = renderer.getViewCenter();
     const project = p => renderer.project(p.x - viewCenter.x, p.y - viewCenter.y, p.z - viewCenter.z);
@@ -724,18 +739,20 @@
         const flat = Math.sqrt(1 - depth * depth);
         const candidate = { x: center.x + Math.cos(angle) * flat * radius, y: center.y + Math.sin(angle) * flat * radius, z: center.z + depth * radius };
         const screen = project(candidate);
-        let separation = Infinity, projectedGap = Infinity;
+        let separation = Infinity, projectedGap = Infinity, tidalSafe = !planetFlags[i];
         for (const other of taken.concat(placed)) {
-          separation = Math.min(separation, Math.hypot(candidate.x - other.x, candidate.y - other.y, candidate.z - other.z));
+          const distance = Math.hypot(candidate.x - other.x, candidate.y - other.y, candidate.z - other.z);
+          separation = Math.min(separation, distance);
+          if (!tidalSafe && !other.constrained && distance < sim.spawnClearance(planetProbe, other)) tidalSafe = false;
           const q = project(other);
           if (screen && q) projectedGap = Math.min(projectedGap, Math.hypot(screen.x - q.x, screen.y - q.y) / Math.sqrt(screen.scale * q.scale));
         }
-        const score = Math.min(separation, projectedGap * 1.35) + Math.min(separation, 2) * .15 - (screen ? 0 : 100);
+        const score = Math.min(separation, projectedGap * 1.35) + Math.min(separation, 2) * .15 - (screen ? 0 : 100) - (tidalSafe ? 0 : 1000);
         if (score > bestScore) { point = candidate; bestScore = score; }
       }
-      placed.push(point);
+      placed.push({ ...point, constrained: Boolean(planetFlags[i]), mass: planetFlags[i] ? planetProbe.mass : 0, visualScale: planetFlags[i] ? planetProbe.visualScale : 1 });
     }
-    return placed;
+    return placed.map(({ x, y, z }) => ({ x, y, z }));
   }
   // Manual placement turns the [x, y, z] triple the UI form produces (or, for
   // programmatic callers, an array of triples) into one point per body. Bodies beyond
@@ -1142,8 +1159,7 @@
         * Math.cbrt(host.mass / (3 * body.mass))), Infinity);
     for (const planet of planets) {
       const minimum = Math.max(.35, sim.properties.ras * sim.properties.kSoft * 1.05,
-        (sim.bodyCollisionRadius(host) + sim.bodyCollisionRadius(planet)) * 4,
-        sim.getTidalRadius(planet, host) * 1.2,
+        sim.spawnClearance(planet, host),
         sim.properties.relativity ? 50 * sim.effectiveG * (host.mass + planet.mass) / sim.properties.lightSpeed ** 2 : 0);
       const maximum = Math.max(minimum * 1.5, Math.min(1.4, nearestStar * .45));
       let best = null, bestGap = -Infinity;
@@ -1155,8 +1171,13 @@
         const point = { ...planet, x: host.x + Math.cos(phase) * flat * radius, y: host.y + Math.sin(phase) * flat * radius, z: host.z + depth * radius };
         if (Math.max(Math.abs(point.x), Math.abs(point.y), Math.abs(point.z)) > 20) continue;
         let gap = Infinity;
-        for (const other of taken) gap = Math.min(gap, Math.hypot(point.x - other.x, point.y - other.y, point.z - other.z)
-          - Math.max(.12, 2.5 * (sim.bodyCollisionRadius(point) + sim.bodyCollisionRadius(other))));
+        for (const other of taken) {
+          // 恒星按潮汐安全距离让开，行星之间保持原有的接触余量。
+          const clearance = other.constrained
+            ? Math.max(.12, 2.5 * (sim.bodyCollisionRadius(point) + sim.bodyCollisionRadius(other)))
+            : sim.spawnClearance(planet, other);
+          gap = Math.min(gap, Math.hypot(point.x - other.x, point.y - other.y, point.z - other.z) - clearance);
+        }
         if (gap < 0 || gap <= bestGap) continue;
         const velocity = circularPlanetVelocity(point, host, axis);
         if (!velocity) continue;

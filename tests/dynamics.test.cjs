@@ -140,12 +140,12 @@ test('figure8 uses classic dimensionless initial data, Gm=.66743, actual radial 
   near(s.bodies[0].vx - s.bodies[2].vx, 3 * .466203685 * vunit, 'classic relative vx');
   near(s.bodies[0].vy - s.bodies[2].vy, 3 * .43236573 * vunit, 'classic relative vy');
   const planet = s.bodies[3];
-  near(Math.hypot(planet.x, planet.y), 2.2, 'planet xy radius'); near(planet.z, .025, 'planet z');
-  near(planet.x, 2.2 * Math.cos(angle)); near(planet.y, 2.2 * Math.sin(angle));
+  near(Math.hypot(planet.x, planet.y), 2.6, 'planet xy radius'); near(planet.z, .025, 'planet z');
+  near(planet.x, 2.6 * Math.cos(angle)); near(planet.y, 2.6 * Math.sin(angle));
   const acceleration = [0, 0, 0];
   for (const star of s.bodies.slice(0, 3)) referenceAcceleration(planet, star, s.properties, 10000).forEach((v, k) => { acceleration[k] += v; });
   const radial = -(acceleration[0] * Math.cos(angle) + acceleration[1] * Math.sin(angle));
-  const speed = .98 * Math.sqrt(Math.max(0, radial) * 2.2);
+  const speed = .98 * Math.sqrt(Math.max(0, radial) * 2.6);
   const raw = s.bodies.slice(0, 3).map((b, i) => {
     const sign = i === 2 ? -2 : 1; return [sign * .466203685 * vunit, sign * .43236573 * vunit, 0];
   });
@@ -168,7 +168,7 @@ test('bound is the seeded mildly perturbed rotating triangle, not random cube ve
   s.bodies.slice(0, 3).forEach((b, i) => assertVector([b.x, b.y, b.z], INITIAL_POSITIONS[i], 'bound triangle'));
   for (const star of s.bodies.slice(0, 3)) referenceAcceleration(planet, star, s.properties, 10000).forEach((v, k) => { acceleration[k] += v; });
   const radial = -(acceleration[0] * Math.cos(angle) + acceleration[1] * Math.sin(angle));
-  const speed = .98 * Math.sqrt(Math.max(0, radial) * 2.2);
+  const speed = .98 * Math.sqrt(Math.max(0, radial) * 2.6);
   raw.push([-Math.sin(angle) * speed, Math.cos(angle) * speed, .015 * speed]);
   const mass = s.bodies.reduce((m, b) => m + b.mass, 0);
   const shift = [0, 1, 2].map(k => raw.reduce((sum, v, i) => sum + s.bodies[i].mass * v[k], 0) / mass);

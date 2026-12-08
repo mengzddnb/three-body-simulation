@@ -7,10 +7,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const SRC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const BUNDLE = path.resolve(SRC, '..', '三体模拟.html');
+const BUNDLE = path.resolve(SRC, '..', process.argv[2] || '三体模拟.html');
 const parts = ['physics.js', 'renderer.js', 'epochs.js', 'app.js'];
 
 const html = await readFile(BUNDLE, 'utf8');
+// 音频默认不入库：仓库里没有 mp3 时只核对其余部分，不把「没有音乐」算成问题。
 const musicSource = await readFile(path.join(SRC, 'assets', 'background-music.mp3')).catch(() => null);
 const musicData = html.match(/<video\b[^>]*src="data:audio\/mpeg;base64,([^"]+)"/);
 const musicMatches = Boolean(musicSource && musicData && Buffer.from(musicData[1], 'base64').equals(musicSource));

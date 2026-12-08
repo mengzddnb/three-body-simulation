@@ -16,6 +16,38 @@
   const MERGE_FLASH_SCALE = 2.6, MERGE_FLASH_LIFE = 1.4, MERGE_RING_LIFE = 1.9, MERGE_PARTICLE_COUNT = 72;
   const ACCRETION_RADIUS = 4.4, ACCRETION_TILT = .30, ACCRETION_BLOBS = 9, ACCRETION_SPIN = 1.4;
   const TWINKLE_DEPTH = .26, VIGNETTE_STRENGTH = .42;
+  // 潮汐特效（纯装饰）：撕裂碎屑沿潮汐轴拉成流束并跟随宿主恒星；行星在撕裂区里还会持续甩出物质流。
+  const TIDAL_PARTICLE_COUNT = 56, TIDAL_STREAM_STRESS = .22, TIDAL_STREAM_RATE = 240;
+  const TIDAL_STREAM_SPEED = .55, TIDAL_STREAM_LIFE = 1.6, TIDAL_STREAM_LIMIT = 300;
+  // 天体贴图：球面按三维噪声取样，没有接缝和极点拉伸；贴图尺寸足够大，镜头拉近也看得清表面。
+  const SPRITE_SIZE = 192, SPRITE_RADIUS = 92;
+  // 自动取景下天体只有几个像素，贴图再细也看不见：给一个可读性下限，恒星与行星不再是纯光点。
+  const MIN_STAR_RADIUS = 9, MIN_PLANET_RADIUS = 6;
+  const noise3 = (() => {
+    const size = 32, table = new Float32Array(size * size * size);
+    let state = 0x9E3779B9;
+    const random = () => { state = (state + 0x6D2B79F5) | 0; let t = Math.imul(state ^ state >>> 15, state | 1); t ^= t + Math.imul(t ^ t >>> 7, t | 61); return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+    for (let i = 0; i < table.length; i++) table[i] = random();
+    const at = (x, y, z) => table[(x & 31) + ((y & 31) << 5) + ((z & 31) << 10)];
+    const smooth = t => t * t * (3 - 2 * t);
+    const lerp = (p, q, t) => p + (q - p) * t;
+    return (x, y, z) => {
+      const ix = Math.floor(x), iy = Math.floor(y), iz = Math.floor(z);
+      const fx = smooth(x - ix), fy = smooth(y - iy), fz = smooth(z - iz);
+      const near = lerp(lerp(at(ix, iy, iz), at(ix + 1, iy, iz), fx), lerp(at(ix, iy + 1, iz), at(ix + 1, iy + 1, iz), fx), fy);
+      const far = lerp(lerp(at(ix, iy, iz + 1), at(ix + 1, iy, iz + 1), fx), lerp(at(ix, iy + 1, iz + 1), at(ix + 1, iy + 1, iz + 1), fx), fy);
+      return lerp(near, far, fz);
+    };
+  })();
+  const fbm3 = (x, y, z, octaves) => {
+    let value = 0, amplitude = .5, total = 0;
+    for (let i = 0; i < octaves; i++) {
+      value += noise3(x, y, z) * amplitude; total += amplitude;
+      x = x * 2.03 + 17.3; y = y * 2.03 - 9.1; z = z * 2.03 + 4.7; amplitude *= .5;
+    }
+    return value / total;
+  };
+  const smoothstep = (low, high, value) => { const t = clamp((value - low) / (high - low), 0, 1); return t * t * (3 - 2 * t); };
   function makeHalo(color) {
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = 128;
@@ -38,6 +70,7 @@
       this.simulation = simulation; this.view = view; this.sprites = new Map();
       this.hoverAlphas = new WeakMap(); this.hoverBody = null; this.lastFrameTime = performance.now();
       this.collisionEffects = []; this.collisionEffectSeed = 0; this.lastEffectSimulationTime = simulation.simulationTime;
+      this.tidalStreams = []; this.tidalStreamDebt = 0; this.lastFrameCount = simulation.frameCount;
       this.skyTx = 0; this.skyTy = 0;
       // Independent sky RNG: a fresh starfield never changes the physical initial conditions.
       const random = seededRandom(Math.floor(Math.random() * 4294967296));
@@ -142,7 +175,10 @@
       return { x: sx, y: sy, depth, scale };
     }
     bodyScale(body) { const scale = Number(body.visualScale); return Number.isFinite(scale) && scale > 0 ? scale : 1; }
-    bodyRadius(projection, body) { return clamp(projection.scale * (body.constrained ? .025 : .052) * this.bodyScale(body), 1.1, 110); }
+    bodyRadius(projection, body) {
+      return clamp(projection.scale * (body.constrained ? .025 : .052) * this.bodyScale(body),
+        body.constrained ? MIN_PLANET_RADIUS : MIN_STAR_RADIUS, 110);
+    }
     // The camera follows the current stellar barycentre, independently of the
     // all-body centre used by the physics integrator and planetary constraints.
     getViewCenter() {
@@ -232,24 +268,54 @@
       if (this.sprites.has(key)) return this.sprites.get(key);
       // Cache only current/recent colors; color dragging cannot grow memory forever.
       if (this.sprites.size > 64) this.sprites.clear();
-      const sphere = document.createElement('canvas'); sphere.width = sphere.height = 160;
-      const ctx = sphere.getContext('2d'), image = ctx.createImageData(160, 160), data = image.data;
-      const base = rgb(color);
-      for (let y = 0; y < 160; y++) for (let x = 0; x < 160; x++) {
-        const nx = (x - 79.5) / 78, ny = (y - 79.5) / 78, r2 = nx * nx + ny * ny;
+      const sphere = document.createElement('canvas'); sphere.width = sphere.height = SPRITE_SIZE;
+      const ctx = sphere.getContext('2d'), image = ctx.createImageData(SPRITE_SIZE, SPRITE_SIZE), data = image.data;
+      const base = rgb(color), half = SPRITE_SIZE / 2;
+      // 颜色哈希当作噪声偏移：同色天体共享贴图，不同颜色的地貌 / 斑图各不相同。
+      const seed = Math.abs(Math.round(color[0] * 9973 + color[1] * 7919 + color[2] * 6151)) % 997;
+      const ox = seed * .37, oy = seed * .91, oz = seed * .53;
+      // 恒星黑子：确定性分布在球面上，外圈带半影。
+      const spots = planet ? null : Array.from({ length: 4 }, (_, i) => {
+        const latitude = ((seed * (i + 3) * 1.618) % 1) * 1.5 - .75, angle = (seed * (i + 1) * 2.399) % (Math.PI * 2);
+        const ring = Math.sqrt(1 - latitude * latitude);
+        return { x: ring * Math.cos(angle), y: latitude, z: ring * Math.sin(angle), size: .11 + ((seed * (i + 5)) % 1) * .08 };
+      });
+      for (let y = 0; y < SPRITE_SIZE; y++) for (let x = 0; x < SPRITE_SIZE; x++) {
+        const nx = (x + .5 - half) / SPRITE_RADIUS, ny = (y + .5 - half) / SPRITE_RADIUS, r2 = nx * nx + ny * ny;
         if (r2 > 1) continue;
-        const nz = Math.sqrt(1 - r2), o = (y * 160 + x) * 4;
-        const noise = (Math.sin(nx * 69 + Math.sin(ny * 53) * 3) * Math.cos(ny * 83 + nz * 28) + Math.sin(nx * 133 + ny * 91) * .35) / 1.35;
+        const radius = Math.sqrt(r2), nz = Math.sqrt(1 - r2), o = (y * SPRITE_SIZE + x) * 4, limb = 1 - nz;
         if (planet) {
-          const continent = Math.sin(nx * 11 + ny * 3) + Math.sin(ny * 19 + nz * 5) * .6 + Math.sin(nx * 27 - ny * 17) * .3;
-          // 行星贴图只存反照率；昼夜半球由 drawPlanetLighting 按真实光源方向逐帧绘制。
-          const tint = continent > .35 ? [.62, .73, .60] : [1.02, 1.08, 1.16];
-          for (let k = 0; k < 3; k++) data[o + k] = clamp(base[k] * tint[k] + noise * 11, 0, 255);
+          // 行星：大陆 / 海洋 / 极冠 / 云层。贴图只存反照率，昼夜半球由 drawPlanetLighting 逐帧绘制。
+          const height = fbm3(nx * 2.4 + ox, ny * 2.4 + oy, nz * 2.4 + oz, 5) + (fbm3(nx * 7 + ox, ny * 7 + oy, nz * 7 + oz, 3) - .5) * .22;
+          const land = smoothstep(.49, .55, height);
+          const arid = smoothstep(.42, .62, fbm3(nx * 3.1 - ox, ny * 3.1 + oy, nz * 3.1 - oz, 3));
+          const ice = smoothstep(.70, .86, Math.abs(ny) + (height - .5) * .3);
+          const cloud = smoothstep(.54, .70, fbm3(nx * 4.6 + 31 + ox, ny * 4.6 - 12 + oy, nz * 4.6 + 7 + oz, 4)) * .78;
+          const haze = Math.pow(limb, 3) * .42;
+          for (let k = 0; k < 3; k++) {
+            const ocean = base[k] * [.42, .60, .96][k];
+            const ground = base[k] * [.92, 1, .55][k] + [18, 6, 0][k];
+            const desert = base[k] * [1.05, .88, .5][k] + [30, 12, 0][k];
+            let channel = ocean + (ground + (desert - ground) * arid - ocean) * land;
+            channel += (238 - channel) * ice;
+            channel += (255 - channel) * cloud;
+            channel += (205 + k * 14 - channel) * haze;
+            data[o + k] = clamp(channel, 0, 255);
+          }
+          data[o + 3] = Math.round(clamp((1 - radius) * SPRITE_RADIUS / 1.4, 0, 1) * 255);
         } else {
-          const heat = 1.10 + nz * .4 + noise * .27;
-          for (let k = 0; k < 3; k++) data[o + k] = clamp(base[k] * heat + 26 * nz + 13 * noise, 0, 255);
+          // 恒星：临边昏暗 + 米粒组织 + 黑子，中心偏白、边缘偏红，边缘柔和地融进光晕。
+          const granule = fbm3(nx * 9 + ox, ny * 9 + oy, nz * 9 + oz, 4);
+          const cells = fbm3(nx * 24 + ox, ny * 24 + oy, nz * 24 + oz, 2);
+          let spot = 0;
+          for (const s of spots) spot = Math.max(spot, 1 - smoothstep(s.size * .35, s.size, Math.hypot(nx - s.x, ny - s.y, nz - s.z)));
+          const intensity = (.64 + .36 * Math.pow(nz, .55)) * (.84 + .32 * granule) * (.94 + .12 * cells) * (1 - .36 * spot);
+          const warm = limb * limb, core = Math.pow(nz, 5) * 30;
+          data[o] = clamp(base[0] * intensity * (1 + .08 * warm) + core, 0, 255);
+          data[o + 1] = clamp(base[1] * intensity * (1 - .05 * warm) + core, 0, 255);
+          data[o + 2] = clamp(base[2] * intensity * (1 - .26 * warm) + core * .8, 0, 255);
+          data[o + 3] = Math.round(clamp((1 - radius) / .06, 0, 1) * 255);
         }
-        data[o + 3] = Math.round(clamp((1 - r2) * 150, 0, 1) * 255);
       }
       ctx.putImageData(image, 0, 0);
       const haloColor = '#' + base.map(channel => channel.toString(16).padStart(2, '0')).join('');
@@ -523,8 +589,28 @@
     }
     clearCollisionEffects() {
       this.collisionEffects.length = 0;
+      this.tidalStreams.length = 0; this.tidalStreamDebt = 0;
       this.lastEffectSimulationTime = this.simulation.simulationTime;
       if (this.stats) { this.stats.collisionEffects = 0; this.stats.debrisParticles = 0; }
+    }
+    // 撕裂碎屑沿潮汐轴拉开、横向只留窄散布：形状与被拉长的行星一致，随后汇成一条流向主星的流束。
+    makeTidalDebris(random, radius, direction) {
+      const reference = Math.abs(direction.y) < .9 ? { x: 0, y: 1, z: 0 } : { x: 1, y: 0, z: 0 };
+      const cross = (a, b) => ({ x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x });
+      const raw = cross(direction, reference), length = Math.hypot(raw.x, raw.y, raw.z) || 1;
+      const side = { x: raw.x / length, y: raw.y / length, z: raw.z / length }, up = cross(direction, side);
+      return Array.from({ length: TIDAL_PARTICLE_COUNT }, () => {
+        const along = (random() * 2 - 1) * radius * 1.7, across = (random() * 2 - 1) * radius * .45, lift = (random() * 2 - 1) * radius * .45;
+        const speed = radius * (1.1 + random() * 2.4), drift = (random() - .5) * radius * .9;
+        return {
+          x: direction.x * along + side.x * across + up.x * lift,
+          y: direction.y * along + side.y * across + up.y * lift,
+          z: direction.z * along + side.z * across + up.z * lift,
+          vx: direction.x * speed + side.x * drift, vy: direction.y * speed + side.y * drift, vz: direction.z * speed + up.z * drift,
+          pull: radius * (2.2 + random() * 6),
+          size: .35 + random() * .8, life: 3.3 + random() * 1.5
+        };
+      });
     }
     addCollisionEffects(events) {
       const born = performance.now();
@@ -542,17 +628,22 @@
         const norm = Math.hypot(sourceDirection.x, sourceDirection.y, sourceDirection.z);
         const direction = norm > 0 && Number.isFinite(norm) ? { x: sourceDirection.x / norm, y: sourceDirection.y / norm, z: sourceDirection.z / norm } : { x: 1, y: 0, z: 0 };
         const drift = { x: Number.isFinite(event.vx) ? event.vx * .12 : 0, y: Number.isFinite(event.vy) ? event.vy * .12 : 0, z: Number.isFinite(event.vz) ? event.vz * .12 : 0 };
-        const particles = Array.from({ length: tidal ? 48 : stellar ? MERGE_PARTICLE_COUNT : 40 }, () => {
-          const z = random() * 2 - 1, angle = random() * Math.PI * 2, ring = Math.sqrt(1 - z * z);
-          const unit = { x: Math.cos(angle) * ring, y: Math.sin(angle) * ring, z };
-          const speed = radius * (tidal ? 1.3 + random() * 3 : stellar ? 2.5 + random() * 9 : 3 + random() * 12);
-          return { x: unit.x * radius * random(), y: unit.y * radius * random(), z: unit.z * radius * random(),
-            vx: unit.x * speed, vy: unit.y * speed, vz: unit.z * speed,
-            pull: tidal ? radius * (1.5 + random() * 8) : 0,
-            size: .35 + random() * .8, life: tidal ? 3.3 + random() * 1.5 : stellar ? 2.2 + random() * 1.6 : 1.8 + random() * 1.3 };
-        });
+        const particles = tidal ? this.makeTidalDebris(random, radius, direction)
+          : Array.from({ length: stellar ? MERGE_PARTICLE_COUNT : 40 }, () => {
+            const z = random() * 2 - 1, angle = random() * Math.PI * 2, ring = Math.sqrt(1 - z * z);
+            const unit = { x: Math.cos(angle) * ring, y: Math.sin(angle) * ring, z };
+            const speed = radius * (stellar ? 2.5 + random() * 9 : 3 + random() * 12);
+            return { x: unit.x * radius * random(), y: unit.y * radius * random(), z: unit.z * radius * random(),
+              vx: unit.x * speed, vy: unit.y * speed, vz: unit.z * speed, pull: 0,
+              size: .35 + random() * .8, life: stellar ? 2.2 + random() * 1.6 : 1.8 + random() * 1.3 };
+          });
+        // 撕裂事件带着宿主恒星：流束跟随它的实时位置，落到表面即被吸积。
+        const host = tidal ? this.simulation.bodies.find(body => body.id === event.starId) : null;
         this.collisionEffects.push({ x: event.x, y: event.y, z: event.z, born, tidal, stellar, direction, drift, radius, tint,
-          glow: this.makeSprites(color, true).glow, particles, life: tidal ? 4.8 : stellar ? 5.2 : 3.1 });
+          glow: this.makeSprites(color, true).glow, particles, life: tidal ? 4.8 : stellar ? 5.2 : 3.1,
+          hostId: host ? host.id : null, hostRadius: host ? this.simulation.bodyCollisionRadius(host) : 0,
+          hostPosition: host ? { x: host.x, y: host.y, z: host.z } : null,
+          offset: host ? { x: event.x - host.x, y: event.y - host.y, z: event.z - host.z } : null });
       }
       // A simultaneous multi-body event must not accumulate unbounded particles.
       if (this.collisionEffects.length > 10) this.collisionEffects.splice(0, this.collisionEffects.length - 10);
@@ -565,11 +656,18 @@
       ctx.save();
       ctx.lineCap = 'round';
       for (const effect of this.collisionEffects) {
-        const age = Math.max(0, (now - effect.born) / 1000), origin = {
-          x: effect.x + effect.drift.x * age - center.x,
-          y: effect.y + effect.drift.y * age - center.y,
-          z: effect.z + effect.drift.z * age - center.z
-        };
+        const age = Math.max(0, (now - effect.born) / 1000);
+        // 潮汐流束锚定在宿主恒星上：恒星一动，流束跟着走，而不是留在原地指向一个早已离开的方向。
+        let origin, host = null;
+        if (effect.hostId !== null) {
+          host = this.simulation.bodies.find(body => body.id === effect.hostId);
+          if (host) effect.hostPosition = { x: host.x, y: host.y, z: host.z };
+          origin = { x: effect.hostPosition.x + effect.offset.x - center.x, y: effect.hostPosition.y + effect.offset.y - center.y, z: effect.hostPosition.z + effect.offset.z - center.z };
+        } else {
+          origin = { x: effect.x + effect.drift.x * age - center.x, y: effect.y + effect.drift.y * age - center.y, z: effect.z + effect.drift.z * age - center.z };
+        }
+        const hostOffset = effect.hostId !== null
+          ? { x: effect.hostPosition.x - center.x, y: effect.hostPosition.y - center.y, z: effect.hostPosition.z - center.z } : null;
         const p = this.project(origin.x, origin.y, origin.z);
         const flash = Math.max(0, 1 - age / (effect.tidal ? .9 : effect.stellar ? MERGE_FLASH_LIFE : .6));
         if (p && this.view.bloom && flash > 0) {
@@ -597,13 +695,18 @@
         }
         for (const particle of effect.particles) {
           if (age >= particle.life) continue;
-          const position = t => this.project(
-            origin.x + particle.x + particle.vx * t + effect.direction.x * particle.pull * t * t,
-            origin.y + particle.y + particle.vy * t + effect.direction.y * particle.pull * t * t,
-            origin.z + particle.z + particle.vz * t + effect.direction.z * particle.pull * t * t);
-          const head = position(age);
+          const at = t => ({
+            x: origin.x + particle.x + particle.vx * t + effect.direction.x * particle.pull * t * t,
+            y: origin.y + particle.y + particle.vy * t + effect.direction.y * particle.pull * t * t,
+            z: origin.z + particle.z + particle.vz * t + effect.direction.z * particle.pull * t * t
+          });
+          const world = at(age);
+          // 落到宿主表面即被吸积，流束在恒星处收尾。
+          if (hostOffset && Math.hypot(world.x - hostOffset.x, world.y - hostOffset.y, world.z - hostOffset.z) < effect.hostRadius) continue;
+          const head = this.project(world.x, world.y, world.z);
           if (!head || head.x < -30 || head.x > this.width + 30 || head.y < -30 || head.y > this.height + 30) continue;
-          const tail = position(Math.max(0, age - (effect.tidal ? .18 : .055)));
+          const tailPoint = at(Math.max(0, age - (effect.tidal ? .18 : .055)));
+          const tail = this.project(tailPoint.x, tailPoint.y, tailPoint.z);
           const alpha = Math.pow(1 - age / particle.life, 1.4);
           const size = clamp(head.scale * effect.radius * .14 * particle.size, .45, 3.2);
           this.stats.debrisParticles++;
@@ -620,12 +723,84 @@
       }
       ctx.restore();
     }
+    // 行星在撕裂区里被拉长的同时，物质沿指向主星的方向持续被抽走：碎屑继承主星本帧的位移，
+    // 再以固定速率流向主星，落到表面即消失。暂停时不发射、不流动。
+    drawTidalStreams(now, dt, center, advancing) {
+      const bodies = this.simulation.bodies, random = this.flareRandom;
+      if (advancing && dt > 0) {
+        const sources = [];
+        let total = 0;
+        for (const body of bodies) {
+          const stress = clamp(Number(body.tidalStress) || 0, 0, 1);
+          if (!body.constrained || stress < TIDAL_STREAM_STRESS || !(body.mass > 0)) continue;
+          const host = bodies.find(other => other.id === body.tidalStarId);
+          if (!host) continue;
+          sources.push({ body, host, stress }); total += stress;
+        }
+        if (total > 0) {
+          const budget = TIDAL_STREAM_RATE * dt * Math.min(total, 1) + this.tidalStreamDebt;
+          let count = Math.floor(budget);
+          this.tidalStreamDebt = budget - count;
+          for (const { body, host, stress } of sources) {
+            const share = Math.min(count, Math.ceil(count * stress / total));
+            count -= share;
+            const sprite = this.makeSprites(body.color, true), spread = this.simulation.bodyRadiusWorld(body) * 1.4;
+            for (let n = 0; n < share && this.tidalStreams.length < TIDAL_STREAM_LIMIT; n++) {
+              this.tidalStreams.push({
+                x: body.x + (random() - .5) * spread, y: body.y + (random() - .5) * spread, z: body.z + (random() - .5) * spread,
+                px: body.x, py: body.y, pz: body.z, hostId: host.id, hostX: host.x, hostY: host.y, hostZ: host.z,
+                born: now, life: TIDAL_STREAM_LIFE * (.6 + random() * .4), size: .3 + random() * .6,
+                glow: sprite.glow, tint: rgb(body.color.map(v => .45 + clamp(v, 0, 1) * .55))
+              });
+            }
+          }
+        }
+      }
+      const ctx = this.ctx;
+      ctx.save();
+      ctx.lineCap = 'round';
+      for (let i = this.tidalStreams.length - 1; i >= 0; i--) {
+        const stream = this.tidalStreams[i];
+        const host = bodies.find(body => body.id === stream.hostId);
+        if (advancing && dt > 0) {
+          stream.px = stream.x; stream.py = stream.y; stream.pz = stream.z;
+          if (host) {
+            stream.x += host.x - stream.hostX; stream.y += host.y - stream.hostY; stream.z += host.z - stream.hostZ;
+            stream.hostX = host.x; stream.hostY = host.y; stream.hostZ = host.z;
+            const dx = host.x - stream.x, dy = host.y - stream.y, dz = host.z - stream.z, distance = Math.hypot(dx, dy, dz);
+            const reach = this.simulation.bodyCollisionRadius(host);
+            if (distance <= reach) { this.tidalStreams.splice(i, 1); continue; }
+            const step = Math.min(distance - reach, TIDAL_STREAM_SPEED * dt);
+            stream.x += dx / distance * step; stream.y += dy / distance * step; stream.z += dz / distance * step;
+          } else { this.tidalStreams.splice(i, 1); continue; }
+        }
+        if (now - stream.born > stream.life * 1000) { this.tidalStreams.splice(i, 1); continue; }
+        const head = this.project(stream.x - center.x, stream.y - center.y, stream.z - center.z);
+        if (!head) continue;
+        const tail = this.project(stream.px - center.x, stream.py - center.y, stream.pz - center.z);
+        const alpha = Math.pow(1 - (now - stream.born) / (stream.life * 1000), 1.3);
+        const size = clamp(head.scale * .0035 * stream.size, .45, 2.6);
+        this.stats.debrisParticles++;
+        if (this.view.bloom) {
+          const glowSize = size * 7;
+          ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = alpha * .6;
+          ctx.drawImage(stream.glow, head.x - glowSize, head.y - glowSize, glowSize * 2, glowSize * 2);
+        }
+        ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = alpha;
+        ctx.strokeStyle = ctx.fillStyle = 'rgb(' + stream.tint.join(',') + ')';
+        if (tail) { ctx.lineWidth = size; ctx.beginPath(); ctx.moveTo(tail.x, tail.y); ctx.lineTo(head.x, head.y); ctx.stroke(); }
+        ctx.beginPath(); ctx.arc(head.x, head.y, size, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.restore();
+    }
     render() {
       const now = performance.now();
       if (this.simulation.simulationTime < this.lastEffectSimulationTime) this.clearCollisionEffects();
       this.lastEffectSimulationTime = this.simulation.simulationTime;
       const elapsed = Math.max(0, (now - this.lastFrameTime) / 1000);
       const dt = Math.min(elapsed, .1); this.lastFrameTime = now;
+      const advancing = this.simulation.frameCount !== this.lastFrameCount;
+      this.lastFrameCount = this.simulation.frameCount;
       if (this.simulation.properties.rxz) {
         const blend = -Math.expm1(-elapsed / .85);
         this.skyTx += (this.view.tx - this.skyTx) * blend;
@@ -693,17 +868,15 @@
         const deformation = item.constrained
           ? (tidalStress > 0 && body.tidalDirection ? { stretch: 1 + tidalStress * 1.8, x: body.tidalDirection.x, y: body.tidalDirection.y, z: body.tidalDirection.z } : null)
           : this.stellarTidal(body, bodies);
-        let axis = null;
-        ctx.save();
+        let axis = null, stretch = 1, rotation = 0;
         if (deformation) {
           const toward = this.project(body.x - center.x + deformation.x, body.y - center.y + deformation.y, body.z - center.z + deformation.z);
           if (toward) {
             const projectedLength = Math.hypot(toward.x - x, toward.y - y);
             if (projectedLength > 1e-6) axis = { x: (toward.x - x) / projectedLength, y: (toward.y - y) / projectedLength };
             // Foreshortening suppresses elongation when the tidal axis points at the camera.
-            const stretch = 1 + (deformation.stretch - 1) * clamp(projectedLength / Math.max(1, item.scale), 0, 1);
-            ctx.translate(x, y); ctx.rotate(Math.atan2(toward.y - y, toward.x - x));
-            ctx.scale(stretch, 1 / Math.sqrt(stretch)); ctx.translate(-x, -y);
+            stretch = 1 + (deformation.stretch - 1) * clamp(projectedLength / Math.max(1, item.scale), 0, 1);
+            rotation = Math.atan2(toward.y - y, toward.x - x);
           }
         }
         const activity = !hole && !item.constrained && body.mass > 0
@@ -711,6 +884,10 @@
         if (stellarLight && activity && activity.boost > 0) {
           stellarLight = { scale: stellarLight.scale * (1 + activity.boost * .55), angle: stellarLight.angle, alpha: clamp(stellarLight.alpha + activity.boost * .3, 0, .95) };
         }
+        // 衍射星芒是镜头效应：先画，再由星体盖住中心，星面纹理才不会被加色光斑冲成白球。
+        if (stellarLight) this.drawStellarFlare(body, x, y, r, stellarLight);
+        ctx.save();
+        if (rotation) { ctx.translate(x, y); ctx.rotate(rotation); ctx.scale(stretch, 1 / Math.sqrt(stretch)); ctx.translate(-x, -y); }
         if (this.view.bloom) {
           const haloRadius = r * (stellarLight ? 6.3 * stellarLight.scale : hole ? 5.2 : 2.8 + tidalStress * 2.2);
           const glow = hole ? this.photonRingHalo : sprites.glow;
@@ -734,13 +911,11 @@
           if (item.constrained) this.drawPlanetLighting(body, x, y, r);
         }
         if (item.constrained) {
-          // Constrained planets read as small outlined worlds, stars keep their glow.
-          ctx.strokeStyle = 'rgba(196,222,240,.55)'; ctx.lineWidth = 1;
+          // 行星外圈只留一圈很淡的大气描边，不再是硬白圈。
+          ctx.strokeStyle = 'rgba(196,222,240,.28)'; ctx.lineWidth = 1;
           ctx.beginPath(); ctx.arc(x, y, Math.max(2, r + .5), 0, Math.PI * 2); ctx.stroke();
         }
         ctx.restore();
-        // 衍射星芒是镜头效应，不随潮汐形变一起拉伸。
-        if (stellarLight) this.drawStellarFlare(body, x, y, r, stellarLight);
         if (activity) this.drawStellarEruptions(body, x, y, r, activity, now / 1000);
         if (this.view.labels && !document.body.classList.contains('wallpaper') && !this.hoverAlphas.has(body)) {
           const label = body && typeof body.name === 'string' && body.name ? body.name : (item.constrained ? '行星 ' : '恒星 ') + (item.index + 1);
@@ -750,6 +925,7 @@
       }
       ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
       this.drawCollisionEffects(now, center);
+      this.drawTidalStreams(now, dt, center, advancing);
       if (this.view.bloom) this.drawVignette();
       const selected = this.selectedIndex;
       if (Number.isInteger(selected) && selected >= 0 && selected < bodies.length) {

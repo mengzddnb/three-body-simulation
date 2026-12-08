@@ -61,8 +61,15 @@
   const BODY_RADIUS_PER_SCALE = 0.052;
   const BODY_COLLISION_PER_SCALE = 0.018;
   const BLACK_HOLE_COMPACTNESS = 1.2e9;
-  const FLUID_ROCHE_FACTOR = 2.44;
-  const TIDAL_EXPOSURE_LIMIT = .25;
+  // 洛希极限系数：流体近似是 2.44；有自身强度的固体行星取刚体系数 1.26，撕裂距离约减半。
+  const ROCHE_FACTOR = 1.26;
+  // 撕裂距离上限（宿主碰撞半径的倍数）。洛希公式里的质量比在低质量行星上会给出远超恒星本身的距离，
+  // 这里保证只有真正贴近恒星的掠过才会撕裂。
+  const TIDAL_MAX_STAR_RADII = 12;
+  // 撕裂区现在很窄，行星停留时间随之变短：累积到 1 所需时间按比例缩小，深掠过的行星才来得及在撞上之前被撕裂。
+  const TIDAL_EXPOSURE_LIMIT = .05;
+  // 行星出生点与恒星的安全余量：撕裂距离的 1.6 倍，且至少是两者碰撞半径之和的 4 倍。
+  const TIDAL_SPAWN_MARGIN = 1.6, SPAWN_CONTACT_FACTOR = 4;
   // 潮汐撕裂留下两块更小的行星残片（质量各占 0.4 / 0.3，合计 0.7 < 1），其余 0.3 被主星吸积。
   // 残片按质量立方根缩放视觉半径，使其洛希极限与母体相同；生成在 1.05× 洛希极限外以免立即再撕裂。
   const TIDAL_FRAGMENT_LARGE = .4, TIDAL_FRAGMENT_SMALL = .3;
@@ -404,7 +411,7 @@
         let accepted = false;
         for (let attempt = 0; attempt < 256; attempt++) {
           const p = Array.from({ length: 3 }, () => (this.random() * 2 - 1) * extent);
-          if (p.every(Number.isFinite) && positions.every(q => Math.hypot(...p.map((v, j) => v - q[j])) >= separation)) {
+          if (p.every(Number.isFinite) && positions.every((q, k) => Math.hypot(...p.map((v, j) => v - q[j])) >= this.requiredSeparation(i, k, separation))) {
             positions.push(p); accepted = true; break;
           }
         }
@@ -430,14 +437,15 @@
       // Select the best of several candidates, rather than accepting the first
       // merely legal point. This leaves readable gaps even when separation is low.
       for (let i = 0; i < count; i++) {
-        let best = null, bestDistance = -1;
+        let best = null, bestSlack = -Infinity;
         for (let attempt = 0; attempt < 48; attempt++) {
           const point = [unit(), unit(), unit()].map(v => (v * 2 - 1) * extent);
-          const distance = positions.length ? Math.min(...positions.map(other => Math.hypot(...point.map((v, k) => v - other[k]))))
+          const slack = positions.length
+            ? Math.min(...positions.map((other, k) => Math.hypot(...point.map((v, j) => v - other[j])) - this.requiredSeparation(i, k, separation)))
             : extent - Math.abs(Math.hypot(...point) - extent * .8);
-          if (distance > bestDistance) { best = point; bestDistance = distance; }
+          if (slack > bestSlack) { best = point; bestSlack = slack; }
         }
-        if (i && bestDistance < separation) {
+        if (i && bestSlack < 0) {
           // Rebuild the whole set on a 3D lattice, including tight four-body
           // tetrahedral packing. Unlike the old planar ring, this remains volumetric.
           const side = Math.max(2, Math.ceil(Math.cbrt(count))), pool = [], fallback = [];
@@ -446,10 +454,11 @@
           }
           fallback.push(pool.splice(Math.min(pool.length - 1, Math.floor(unit() * pool.length)), 1)[0]);
           while (fallback.length < count) {
-            let index = 0, clearance = -1;
+            let index = 0, clearance = -Infinity;
             pool.forEach((point, j) => {
-              const distance = Math.min(...fallback.map(other => Math.hypot(...point.map((v, k) => v - other[k]))));
-              if (distance > clearance) { clearance = distance; index = j; }
+              const slack = Math.min(...fallback.map((other, k) =>
+                Math.hypot(...point.map((v, n) => v - other[n])) - this.requiredSeparation(fallback.length, k, 0)));
+              if (slack > clearance) { clearance = slack; index = j; }
             });
             fallback.push(pool.splice(index, 1)[0]);
           }
@@ -588,7 +597,8 @@
       }
       const planet = this.bodies[3];
       if (planet) {
-        const angle = (this.random() - .5) * .12, radius = 2.2;
+        // 2.2 会让外轨行星和混沌三星反复交会；2.6 既留在约束阈值内侧，又明显减少近星掠过。
+        const angle = (this.random() - .5) * .12, radius = 2.6;
         planet.x = radius * Math.cos(angle); planet.y = radius * Math.sin(angle); planet.z = .025;
         let ax = 0, ay = 0;
         for (const star of main) { const a = this.computeAcceleration(planet, star); ax += a.x; ay += a.y; }
@@ -778,11 +788,22 @@
     }
     getTidalRadius(planet, star) {
       if (!planet || !star || !planet.constrained || star.constrained || !(planet.mass > 0) || !(star.mass > 0)) return 0;
-      // Fluid Roche approximation: 2.44 R_star (rho_star/rho_planet)^(1/3),
-      // equivalently 2.44 R_planet (M_star/M_planet)^(1/3). Physical contact
-      // radii, not the luminous halo, supply the volume/density scale.
-      // NASA source: https://ntrs.nasa.gov/api/citations/19660001962/downloads/19660001962.pdf (Fig. 1).
-      return FLUID_ROCHE_FACTOR * this.bodyCollisionRadius(planet) * Math.cbrt(star.mass / planet.mass);
+      // 洛希极限 R = k·R_planet·(M_star/M_planet)^(1/3)，再按宿主碰撞半径封顶。
+      // 接触半径而非光晕提供体积 / 密度尺度。
+      const roche = ROCHE_FACTOR * this.bodyCollisionRadius(planet) * Math.cbrt(star.mass / planet.mass);
+      return Math.min(roche, TIDAL_MAX_STAR_RADII * this.bodyCollisionRadius(star));
+    }
+    // 行星初始位置与某颗恒星的最小安全距离：既不在撕裂区里，也不会一出生就撞上。
+    spawnClearance(planet, star) {
+      if (!planet || !star || !planet.constrained || star.constrained) return 0;
+      return Math.max(this.getTidalRadius(planet, star) * TIDAL_SPAWN_MARGIN,
+        (this.bodyCollisionRadius(planet) + this.bodyCollisionRadius(star)) * SPAWN_CONTACT_FACTOR);
+    }
+    // 两个天体初始位置的成对最小间距：通用的 minSeparation，叠加行星与恒星之间的潮汐安全距离。
+    requiredSeparation(firstIndex, secondIndex, separation) {
+      const a = this.bodies[firstIndex], b = this.bodies[secondIndex];
+      if (!a || !b || a.constrained === b.constrained) return separation;
+      return Math.max(separation, this.spawnClearance(a.constrained ? a : b, a.constrained ? b : a));
     }
     takeCollisionEvents() { const events = this.collisionEvents; this.collisionEvents = []; return events; }
     // 恒星相碰：完全非弹性并合。质量与线动量严格守恒，位置取质心；动能在并合中损失
